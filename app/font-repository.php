@@ -118,6 +118,31 @@ function findFonts(array $criteria = [], ?int $limit = null, int $offset = 0, ?a
     return array_values($fonts);
 }
 
+function findPublicFontBySlug(string $slug): ?array
+{
+    $connection = database();
+    $connection->beginTransaction();
+    try {
+        $connection->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        $statement = $connection->prepare('SELECT id, source_url FROM fonts WHERE slug = :slug');
+        $statement->execute(['slug' => $slug]);
+        $row = $statement->fetch();
+        $font = $row ? findFonts([], null, 0, [(int) $row['id']], $connection)[0] : null;
+        $connection->commit();
+        return $font === null ? null : $font + ['sourceUrl' => $row['source_url']];
+    } finally {
+        if ($connection->inTransaction()) {
+            $connection->rollBack();
+        }
+    }
+}
+
+/** Лёгкая проекция для карт сайта без начертаний и двоичных файлов. */
+function listPublicFontPages(): array
+{
+    return database()->query("SELECT slug, name, to_char(updated_at, 'YYYY-MM-DD') AS modified FROM fonts ORDER BY lower(name), id")->fetchAll();
+}
+
 function findAllTags(): array
 {
     return database()->query('SELECT name FROM tags ORDER BY name')->fetchAll(PDO::FETCH_COLUMN);

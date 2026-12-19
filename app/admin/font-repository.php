@@ -14,11 +14,11 @@ function adminFindFont(int $id, PDO $connection): ?array
     if ($font === null) {
         return null;
     }
-    $details = adminQuery($connection, 'SELECT license_text, source_url FROM fonts WHERE id = ?', [$id])->fetch();
+    $details = adminQuery($connection, 'SELECT license_text, source_url, revision FROM fonts WHERE id = ?', [$id])->fetch();
     if (!$details) {
         return null;
     }
-    return $font + ['licenseText' => $details['license_text'], 'sourceUrl' => $details['source_url']];
+    return $font + ['licenseText' => $details['license_text'], 'sourceUrl' => $details['source_url'], 'revision' => $details['revision']];
 }
 
 function adminStoredFaces(int $id, PDO $connection): array

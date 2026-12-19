@@ -167,10 +167,30 @@ test('завершённое после выхода действие не ос�
   const adapter = delayedAdapter()
   const store = useFontsStore()
   const pending = adapter.next()
-  const deletion = store.removeFont(123)
+  const deletion = store.removeFont(123, '"font-123-r10"')
   const request = await pending
+  assert.equal(request.config.headers['If-Match'], '"font-123-r10"')
   store.reset()
   request.resolve(reply(request.config, '', 204))
   await deletion
   assert.equal(store.notice, '')
+})
+
+test('явный выход ждёт отзыва токена на сервере', async () => {
+  setActivePinia(createPinia())
+  const auth = useAuthStore()
+  configureApiAuth(() => auth.token, () => auth.logout())
+  const adapter = delayedAdapter()
+  auth.token = 'test-session'
+  auth.expiresAt = Math.floor(Date.now() / 1000) + 60
+  const pending = adapter.next()
+  const logout = auth.signOut()
+  const request = await pending
+  assert.equal(request.config.url, '/logout')
+  assert.equal(request.config.headers.Authorization, 'Bearer test-session')
+  assert.equal(auth.token, 'test-session')
+  request.resolve(reply(request.config, '', 204))
+  await logout
+  assert.equal(auth.token, '')
+  assert.equal(auth.signingOut, false)
 })

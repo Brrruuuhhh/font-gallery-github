@@ -67,9 +67,9 @@ export const useFontsStore = defineStore('fonts', () => {
     return saved
   }
 
-  async function removeFont(id) {
+  async function removeFont(id, revision) {
     const currentSession = session
-    await deleteFont(id)
+    await deleteFont(id, revision)
     if (currentSession === session) notice.value = 'Шрифт удалён.'
   }
 

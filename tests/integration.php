@@ -58,8 +58,10 @@ try {
     preg_match('~<script type="application/ld\+json">(.*?)</script>~s', $first['body'], $schemaMatch);
     $schema = json_decode($schemaMatch[1] ?? '', true, 512, JSON_THROW_ON_ERROR);
     check($schema['@type'] === 'CollectionPage'
-        && str_ends_with($schema['potentialAction']['target'], '/catalog?q={search_term_string}'),
-        'Structured data is valid JSON with a working search route');
+        && $schema['mainEntity']['@type'] === 'ItemList'
+        && count($schema['mainEntity']['itemListElement']) === 10
+        && $schema['breadcrumb']['@type'] === 'BreadcrumbList',
+        'Catalog structured data describes visible font links and breadcrumbs');
     preg_match_all('~(?:src|href)="(/static/[^" ]+\?v=[0-9]+)"~', $first['body'], $assetMatches);
     check(count($assetMatches[1]) === 5, 'Catalog loads versioned CSS and its four scripts');
     foreach ($assetMatches[1] as $asset) {
@@ -70,10 +72,45 @@ try {
     $previewModule = httpRequest('/static/font-preview.js');
     check($previewModule['status'] === 200 && str_contains($previewModule['headers']['content-type'], 'javascript'),
         'Shared preview import loads with JavaScript MIME');
-    check(str_contains($first['body'], '<h2 class="font-card-title">')
+    check(str_contains($first['body'], '<h3 class="font-card-title"><a href="/fonts/')
         && !str_contains($first['body'], '<label class="form-label label-inline">'),
-        'Catalog cards have semantic headings and CSS captions');
+        'Catalog cards have linked semantic headings and CSS captions');
     $second = httpRequest('/catalog?page_num=2');
+    check(str_contains($first['body'], '<link rel="canonical" href="http://127.0.0.1:8000/catalog">')
+        && str_contains($second['body'], '<link rel="canonical" href="http://127.0.0.1:8000/catalog?page_num=2">'),
+        'Pages in the ordinary sequence use their own canonical address');
+    $variant = httpRequest('/catalog?family[]=serif&sort=name-asc');
+    check($variant['status'] === 200 && str_contains($variant['body'], 'content="noindex,follow"')
+        && !str_contains($variant['body'], 'rel="canonical"') && count(cardIds($variant['body'])) === 3,
+        'Facets and alternate sorting remain usable without being independent index targets');
+    check(str_contains(httpRequest('/catalog?q=Roboto')['body'], 'content="noindex,follow"')
+        && str_contains(httpRequest('/catalog?font_id=15')['body'], 'content="noindex,follow"'),
+        'Search and old focus results are crawlable but noindex');
+    $fontPage = httpRequest('/fonts/roboto');
+    check($fontPage['status'] === 200 && str_contains($fontPage['body'], '<h1>Шрифт Roboto</h1>')
+        && str_contains($fontPage['body'], '<title>Roboto — шрифт | ')
+        && str_contains($fontPage['body'], '<link rel="canonical" href="http://127.0.0.1:8000/fonts/roboto">')
+        && !str_contains($fontPage['body'], 'content="noindex,follow"'),
+        'Roboto has a server-rendered, indexable page with distinct title and canonical');
+    check(str_contains($fontPage['body'], 'Christian Robertson') && str_contains($fontPage['body'], 'Оригинальный источник')
+        && str_contains($fontPage['body'], 'OFL') && str_contains($fontPage['body'], 'WOFF · 400')
+        && str_contains($fontPage['body'], '/font-licenses/1') && str_contains($fontPage['body'], 'Кириллица'),
+        'Public detail shows factual authorship, source, license, weight and formats without JS');
+    preg_match('~<script type="application/ld\+json">(.*?)</script>~s', $fontPage['body'], $fontJson);
+    $fontSchema = json_decode($fontJson[1] ?? '', true, flags: JSON_THROW_ON_ERROR);
+    check($fontSchema['mainEntity']['@type'] === 'CreativeWork' && $fontSchema['mainEntity']['name'] === 'Roboto',
+        'Font detail describes a CreativeWork without claiming a rich result');
+    check(httpRequest('/fonts/missing-font')['status'] === 404
+        && httpRequest('/fonts', [], 'HEAD')['headers']['location'] === '/catalog'
+        && httpRequest('/fonts/private-source.php')['status'] === 403,
+        'Font namespace exposes only detail slugs, not arbitrary file paths');
+    $sitemapPage = httpRequest('/sitemap');
+    $sitemapXml = httpRequest('/sitemap.xml');
+    check(str_contains($sitemapPage['body'], 'href="/fonts/roboto"')
+        && str_contains($sitemapXml['body'], '<loc>http://127.0.0.1:8000/fonts/roboto</loc><lastmod>')
+        && str_contains($sitemapXml['body'], '<loc>http://127.0.0.1:8000/catalog?page_num=2</loc></url>')
+        && !str_contains($sitemapXml['body'], '<priority>'),
+        'Both sitemaps link to fonts; XML also lists pagination and only timestamps changed content');
     $firstIds = cardIds($first['body']);
     $secondIds = cardIds($second['body']);
     check(count($firstIds) === 10 && count($secondIds) === 5 && !array_intersect($firstIds, $secondIds), 'Pagination selects disjoint 10/5 records on the server');

@@ -135,7 +135,7 @@ try {
     if (is_file(BASE_DIR . '/vendor/autoload.php')) {
         adminJwtLibrary();
         $config = ['jwt_secret' => str_repeat('test-only-key-', 4), 'issuer' => 'test-gallery',
-            'audience' => 'test-admin', 'token_ttl' => 7200];
+            'audience' => 'test-admin', 'token_ttl' => 900];
         $account = ['id' => 1, 'login' => 'admin', 'role' => 'admin'];
         $issued = adminIssueToken($account, $config);
         expect(adminVerifyToken($issued['token'], $config)['sub'] === '1', 'Issued JWT verifies');
@@ -143,7 +143,7 @@ try {
         $parts[1] = rtrim(strtr(base64_encode('{"sub":"2"}'), '+/', '-_'), '=');
         expectApi(401, fn () => adminVerifyToken(implode('.', $parts), $config), 'Tampered JWT rejected');
         $claims = ['iss' => 'test-gallery', 'aud' => 'test-admin', 'sub' => '1',
-            'role' => 'admin', 'iat' => time(), 'exp' => time() + 600];
+            'role' => 'admin', 'jti' => str_repeat('a', 32), 'iat' => time(), 'exp' => time() + 600];
         foreach (['exp' => time() - 1, 'aud' => 'another-app', 'iat' => time() + 3600, 'sub' => 1] as $key => $value) {
             $bad = $claims;
             $bad[$key] = $value;

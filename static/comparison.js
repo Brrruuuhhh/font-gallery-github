@@ -1,8 +1,12 @@
 import { hasCyrillic, loadPreviewFont, previewStatus, updateSizeSlider } from './font-preview.js';
 
 const storageKey = 'comparisonFonts';
-const dataElement = document.getElementById('fonts-data');
-const fonts = dataElement ? JSON.parse(dataElement.textContent) : null;
+const dataElement = document.getElementById('comparison-data');
+const initial = dataElement ? JSON.parse(dataElement.textContent) : null;
+let fonts = initial?.fonts ?? {};
+let shownSelection = [];
+let requested = [];
+let pending = null;
 let previousSelection = null;
 
 function readSelection() {
@@ -15,18 +19,97 @@ function readSelection() {
   }
 }
 
-function saveSelection(ids) {
+function persistSelection(ids) {
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(ids));
     return true;
   } catch {
-    alert('Браузер не разрешает сохранить выбор шрифтов в этой вкладке.');
     return false;
   }
 }
 
+function saveSelection(ids) {
+  const saved = persistSelection(ids);
+  if (initial) {
+    updateAddress(ids);
+    syncSelection(ids);
+    return true;
+  }
+  if (!saved) alert('Браузер не разрешает сохранить выбор шрифтов в этой вкладке.');
+  return saved;
+}
+
+function updateAddress(ids) {
+  const url = new URL(location.href);
+  if (ids.length) url.searchParams.set('ids', ids.join(','));
+  else url.searchParams.delete('ids');
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
+}
+
+function loadComparisonCss(ids, signal) {
+  const previous = document.getElementById('font-stylesheet');
+  if (ids.length === 0) {
+    previous?.remove();
+    return Promise.resolve();
+  }
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = '/fonts.css?ids=' + ids.join(',');
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      link.remove();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    link.onload = () => {
+      signal.removeEventListener('abort', cancel);
+      previous?.remove();
+      link.id = 'font-stylesheet';
+      resolve();
+    };
+    link.onerror = () => {
+      signal.removeEventListener('abort', cancel);
+      link.remove();
+      reject(new Error('Cannot load comparison styles'));
+    };
+    document.head.append(link);
+  });
+}
+
+async function syncSelection(ids, initialData = null) {
+  requested = ids;
+  pending?.abort();
+  const controller = new AbortController();
+  pending = controller;
+  const status = document.getElementById('comparison-status');
+  try {
+    let nextFonts = initialData;
+    if (nextFonts === null) {
+      status.textContent = ids.length ? 'Загрузка выбранных шрифтов…' : '';
+      if (ids.length) {
+        const response = await fetch('/comparison/fonts?ids=' + ids.join(','), { signal: controller.signal });
+        if (!response.ok) throw new Error('Cannot load comparison');
+        nextFonts = await response.json();
+      } else {
+        nextFonts = {};
+      }
+    }
+    if (controller.signal.aborted) return;
+    const available = ids.filter((id) => Object.hasOwn(nextFonts, id));
+    if (initialData === null) await loadComparisonCss(available, controller.signal);
+    if (controller.signal.aborted) return;
+    fonts = nextFonts;
+    shownSelection = available;
+    status.textContent = available.length !== ids.length ? 'Некоторые выбранные шрифты больше не доступны.' : '';
+    document.getElementById('comparison-clear').disabled = ids.length === 0;
+    renderComparison();
+  } catch (error) {
+    if (!controller.signal.aborted) status.textContent = 'Не удалось загрузить сравнение. Обновите страницу.';
+  }
+}
+
 function refreshButtons() {
-  const selected = readSelection();
+  const selected = initial ? requested : readSelection();
   document.querySelectorAll('[data-compare-id]').forEach((button) => {
     const active = selected.includes(button.dataset.compareId);
     button.classList.toggle('active', active);
@@ -55,8 +138,8 @@ function updateComparisonText(selected) {
 }
 
 function renderComparison() {
-  if (!fonts) return;
-  const selected = readSelection().filter((id) => Object.hasOwn(fonts, id));
+  if (!initial) return;
+  const selected = shownSelection;
   const selectionKey = selected.join(',');
   const container = document.getElementById('comparison-cards');
   if (selectionKey !== previousSelection) {
@@ -64,6 +147,7 @@ function renderComparison() {
     container.replaceChildren(...selected.map(createComparisonCard));
     container.querySelectorAll('.comparison-card').forEach((card) => {
       loadPreviewFont(card.querySelector('.comparison-preview')).then((loaded) => {
+        if (!card.isConnected) return;
         card.dataset.loadFailed = String(!loaded);
         updateComparisonPreview(card);
       });
@@ -74,7 +158,6 @@ function renderComparison() {
   const size = slider.value;
   updateSizeSlider(slider);
   document.getElementById('comparison-count').textContent = selected.length + '/5';
-  document.getElementById('comparison-clear').disabled = selected.length === 0;
   document.getElementById('empty-state').classList.toggle('hidden', selected.length !== 0);
   document.getElementById('comparison-wrapper').classList.toggle('hidden', selected.length === 0);
   document.getElementById('comparison-language-note').textContent = selected.some((id) => !fonts[id].supportsCyrillic)
@@ -127,7 +210,7 @@ document.addEventListener('click', (event) => {
   const compare = event.target.closest('[data-compare-id], [data-remove-compare-id]');
   if (compare) {
     const id = compare.dataset.compareId || compare.dataset.removeCompareId;
-    let selected = readSelection();
+    let selected = initial ? [...requested] : readSelection();
     if (selected.includes(id)) {
       selected = selected.filter((value) => value !== id);
     } else {
@@ -139,12 +222,11 @@ document.addEventListener('click', (event) => {
     }
     if (saveSelection(selected)) {
       refreshButtons();
-      renderComparison();
     }
   }
 
   if (event.target.closest('#comparison-clear') && confirm('Очистить список сравнения?')) {
-    if (saveSelection([])) renderComparison();
+    saveSelection([]);
   }
   const sizeButton = event.target.closest('[data-comparison-size]');
   if (sizeButton) {
@@ -153,10 +235,14 @@ document.addEventListener('click', (event) => {
   }
 });
 
-if (fonts) {
+if (initial) {
   document.getElementById('comparison-text').addEventListener('input', renderComparison);
   document.getElementById('comparison-size').addEventListener('input', renderComparison);
-  renderComparison();
+  const explicit = new URLSearchParams(location.search).has('ids');
+  const ids = explicit ? initial.ids : readSelection();
+  if (explicit) persistSelection(ids);
+  else if (ids.length) updateAddress(ids);
+  syncSelection(ids, explicit ? initial.fonts : null);
 }
 document.addEventListener('catalog:updated', refreshButtons);
 refreshButtons();

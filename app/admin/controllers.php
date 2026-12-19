@@ -9,6 +9,9 @@ function adminDispatch(): void
     if ($path === '/api/admin/auth') {
         $resource = 'auth';
         $methods = ['POST'];
+    } elseif ($path === '/api/admin/logout') {
+        $resource = 'logout';
+        $methods = ['POST'];
     } elseif ($path === '/api/admin/fonts') {
         $resource = 'fonts';
         $methods = ['GET', 'POST'];
@@ -36,18 +39,32 @@ function adminDispatch(): void
         adminJsonResponse(['data' => adminLogin($payload)]);
         return;
     }
-    adminAuthenticate();
-    if ($method === 'GET') {
-        adminJsonResponse($id === null ? adminFontList($_GET) : ['data' => adminGetFont($id)]);
+    $account = adminAuthenticate();
+    if ($resource === 'logout') {
+        adminRevokeSession($account);
+        adminJsonResponse(null, 204);
+    } elseif ($method === 'GET') {
+        if ($id === null) {
+            adminJsonResponse(adminFontList($_GET));
+        } else {
+            adminFontResponse(adminGetFont($id));
+        }
     } elseif ($method === 'DELETE') {
-        adminDeleteFont($id);
+        adminDeleteFont($id, adminRequireRevision());
         adminJsonResponse(null, 204);
     } else {
+        $expected = $id === null ? null : adminRequireRevision();
         [$payload, $uploads] = adminRequestData(true);
-        $font = adminSaveFont($id, $payload, $uploads);
+        $font = adminSaveFont($id, $payload, $uploads, $expected);
         if ($method === 'POST') {
             header('Location: /api/admin/fonts/' . $font['id']);
         }
-        adminJsonResponse(['data' => $font], $method === 'POST' ? 201 : 200);
+        adminFontResponse($font, $method === 'POST' ? 201 : 200);
     }
+}
+
+function adminFontResponse(array $font, int $status = 200): void
+{
+    header('ETag: ' . $font['revision']);
+    adminJsonResponse(['data' => $font], $status);
 }

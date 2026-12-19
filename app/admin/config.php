@@ -10,8 +10,12 @@ function adminConfig(): array
         'public_origin' => 'http://127.0.0.1:8000',
         'issuer' => 'font-gallery',
         'audience' => 'font-gallery-admin',
-        'token_ttl' => 7200,
+        'token_ttl' => 900,
     ];
+    // Cap existing installations' longer configured TTL without breaking login.
+    if (is_int($config['token_ttl'])) {
+        $config['token_ttl'] = min(900, $config['token_ttl']);
+    }
     foreach (['dsn' => 'DB_DSN', 'user' => 'DB_USER', 'password' => 'DB_PASSWORD',
         'jwt_secret' => 'JWT_SECRET', 'public_origin' => 'PUBLIC_ORIGIN'] as $key => $environment) {
         $value = getenv('FONT_GALLERY_ADMIN_' . $environment);

@@ -1,6 +1,11 @@
 <?php
 declare(strict_types=1);
 
+require_once dirname(__DIR__) . '/app/request-origin.php';
+if (!siteRequestAllowed()) {
+    return true;
+}
+
 require dirname(__DIR__) . '/app/admin/bootstrap.php';
 
 try {

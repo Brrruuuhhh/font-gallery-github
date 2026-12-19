@@ -77,8 +77,13 @@ try {
     if (!adminDatabase()->query('SELECT 1 FROM admin_accounts WHERE active AND role = \'admin\' LIMIT 1')->fetchColumn()) {
         throw new RuntimeException('Не найдена активная учётная запись администратора. Выполните php scripts/setup-admin.php.');
     }
-    if (adminDatabase()->query("SELECT to_regclass('admin_login_buckets')")->fetchColumn() === null) {
-        throw new RuntimeException('Обновите схему ограничения входа: php scripts/setup-admin.php.');
+    if (!database()->query("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'fonts'::regclass
+        AND attname = 'revision' AND NOT attisdropped)")->fetchColumn()) {
+        throw new RuntimeException('Обновите схему каталога: php scripts/setup.php.');
+    }
+    if (!adminDatabase()->query("SELECT to_regclass('admin_login_buckets') IS NOT NULL
+        AND to_regclass('admin_sessions') IS NOT NULL")->fetchColumn()) {
+        throw new RuntimeException('Обновите схему защиты входа: php scripts/setup-admin.php.');
     }
     echo "PHP, Node.js, зависимости и подключение к PostgreSQL проверены.\n";
     if ($arguments === ['--check']) {

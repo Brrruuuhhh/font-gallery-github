@@ -15,38 +15,38 @@
 
             <div class="space-y-8">
                 <!-- НФТ-8/9: внутренние ссылки относительные и имеют атрибут title. -->
-                <div class="sitemap-section">
-                    <h2>Основные разделы</h2>
+                <section class="sitemap-section" aria-labelledby="sitemap-heading-1">
+                    <h2 id="sitemap-heading-1">Основные разделы</h2>
                     <ul class="sitemap-list">
                         <li><a href="/" title="Главная страница">→ Главная страница</a></li>
                         <li><a href="/catalog" title="Каталог шрифтов">→ Каталог шрифтов</a></li>
                         <li><a href="/comparison" title="Сравнение шрифтов">→ Сравнение шрифтов</a></li>
                         <li><a href="/about" title="О сайте">→ О сайте</a></li>
                     </ul>
-                </div>
+                </section>
 
                 <!-- НФТ-13: служебная навигация продублирована обычными текстовыми ссылками. -->
-                <div class="sitemap-section">
-                    <h2>Информация</h2>
+                <section class="sitemap-section" aria-labelledby="sitemap-heading-2">
+                    <h2 id="sitemap-heading-2">Информация</h2>
                     <ul class="sitemap-list">
                         <li><a href="/sitemap" title="Карта сайта">→ Карта сайта</a></li>
                         <li><a href="/about#privacy" title="Политика конфиденциальности">→ Политика конфиденциальности</a></li>
                         <li><a href="mailto:info@fontgallery.ru" title="Написать на почту">→ Контакты</a></li>
                     </ul>
-                </div>
+                </section>
 
                 <!-- НФТ-27: обработчик страницы формирует список шрифтов из модели данных. -->
-                <div class="sitemap-section">
-                    <h2>Шрифты каталога</h2>
+                <section class="sitemap-section" aria-labelledby="sitemap-heading-3">
+                    <h2 id="sitemap-heading-3">Шрифты каталога</h2>
                     <ul class="sitemap-list">
 {FONT_LINKS}
                     </ul>
-                </div>
+                </section>
             </div>
 
             <!-- Сводка функций сайта помогает показать соответствие функциональному ТЗ. -->
-            <div class="sitemap-divider">
-                <h3>Возможности сайта</h3>
+            <section class="sitemap-divider" aria-labelledby="sitemap-features-title">
+                <h2 id="sitemap-features-title">Возможности сайта</h2>
                 <ul class="sitemap-features">
                     <li>
                         <span>•</span>
@@ -69,7 +69,7 @@
                         <span>Фильтрация и поиск по различным критериям</span>
                     </li>
                 </ul>
-            </div>
+            </section>
         </div>
     </div>
 </main>

@@ -17,7 +17,7 @@ try {
     $config = is_file($path) ? require $path : [
         'dsn' => $public['dsn'], 'user' => 'font_gallery_admin', 'password' => bin2hex(random_bytes(24)),
         'jwt_secret' => bin2hex(random_bytes(32)), 'issuer' => 'font-gallery',
-        'audience' => 'font-gallery-admin', 'token_ttl' => 7200,
+        'audience' => 'font-gallery-admin', 'token_ttl' => 900,
         'origins' => ['http://127.0.0.1:5173'], 'public_origin' => 'http://127.0.0.1:8000',
     ];
     if (($config['user'] ?? null) !== 'font_gallery_admin' || empty($config['password']) || empty($config['jwt_secret'])) {
@@ -41,6 +41,7 @@ try {
     $connection->exec('GRANT USAGE ON SCHEMA public TO font_gallery_admin');
     $connection->exec('GRANT SELECT, INSERT, UPDATE, DELETE ON fonts, font_tags, font_faces, font_files TO font_gallery_admin');
     $connection->exec('GRANT SELECT, INSERT ON tags TO font_gallery_admin');
+    $connection->exec('GRANT SELECT, INSERT, DELETE ON admin_sessions TO font_gallery_admin');
     $connection->exec('GRANT SELECT ON admin_accounts TO font_gallery_admin');
     $connection->exec('GRANT SELECT, UPDATE (attempts, expires_at) ON admin_login_buckets TO font_gallery_admin');
     $connection->exec('GRANT SELECT, UPDATE ON catalog_state TO font_gallery_admin');
@@ -60,11 +61,13 @@ try {
         if (strlen($password) < 12 || strlen($password) > 72 || !hash_equals($password, $confirmation)) {
             throw new RuntimeException('Пароли должны совпадать; длина — от 12 до 72 байт.');
         }
+        $connection->exec('SELECT pg_advisory_xact_lock(7341682, 1)');
         $statement = $connection->prepare('INSERT INTO admin_accounts (id, login, password_hash) VALUES (1, ?, ?) '
             . 'ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, active = true');
         $statement->execute([$login, password_hash($password, PASSWORD_BCRYPT)]);
         unset($password, $confirmation);
         if ($exists) {
+            $connection->exec('DELETE FROM admin_sessions');
             $config['jwt_secret'] = bin2hex(random_bytes(32));
         }
     }

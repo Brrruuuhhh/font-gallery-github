@@ -9,6 +9,7 @@ ErrorDocument 404 /404
 
 # Закрываем доступ к исходным модулям, исходным данным БД, закрытым настройкам и утилитам командной строки.
 RewriteRule (^|/)\. - [F,L]
+RewriteRule ^fonts(?:/[a-z0-9][a-z0-9-]{0,99})?/?$ index.php [L,QSA]
 RewriteRule ^(app|database|scripts|tests|data|includes|pages|fonts|vendor|archive|admin-ui)(/|$) - [F,L,NC]
 
 # Запросы API обрабатываются отдельной точкой входа, которая возвращает ответы в формате API.

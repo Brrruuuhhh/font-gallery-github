@@ -41,3 +41,11 @@ CREATE TABLE IF NOT EXISTS admin_login_buckets (
 );
 INSERT INTO admin_login_buckets (slot)
 SELECT generate_series(0, 4096) ON CONFLICT (slot) DO NOTHING;
+
+-- Server-side JWT sessions. Login limits the active rows atomically.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    id char(32) PRIMARY KEY,
+    account_id smallint NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
+    expires_at bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);

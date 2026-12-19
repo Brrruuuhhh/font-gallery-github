@@ -75,7 +75,8 @@ function adminCors(array $methods): void
         }
         header('Access-Control-Allow-Origin: ' . $origin);
         header('Access-Control-Allow-Methods: ' . implode(', ', [...$methods, 'OPTIONS']));
-        header('Access-Control-Allow-Headers: Authorization, Content-Type');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, If-Match');
+        header('Access-Control-Expose-Headers: ETag');
         header('Access-Control-Expose-Headers: Retry-After');
     }
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'OPTIONS') {
@@ -87,7 +88,7 @@ function adminCors(array $methods): void
         throw new ApiException(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
     }
     $headers = array_filter(array_map('trim', explode(',', strtolower($_SERVER['HTTP_ACCESS_CONTROL_REQUEST_HEADERS'] ?? ''))));
-    if (array_diff($headers, ['authorization', 'content-type'])) {
+    if (array_diff($headers, ['authorization', 'content-type', 'if-match'])) {
         throw new ApiException(403, 'HEADERS_NOT_ALLOWED', 'Заголовки запроса не разрешены.');
     }
 }

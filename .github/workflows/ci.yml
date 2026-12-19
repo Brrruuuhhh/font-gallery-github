@@ -70,12 +70,13 @@ jobs:
           FONT_GALLERY_TEST_PG_DSN="pgsql:host=$PGHOST;port=$PGPORT;dbname=font_gallery" php tests/login-throttle.php
           FONT_GALLERY_TEST_PG_DSN="pgsql:host=$PGHOST;port=$PGPORT;dbname=font_gallery" php tests/font-snapshot.php
           unset PGPASSWORD
-          PHP_CLI_SERVER_WORKERS=4 php -d upload_max_filesize=20M -d post_max_size=128M \
+          FONT_GALLERY_SITE_URL=http://127.0.0.1:8000 PHP_CLI_SERVER_WORKERS=4 php -d upload_max_filesize=20M -d post_max_size=128M \
             -d max_file_uploads=108 -d memory_limit=256M -d enable_post_data_reading=0 -S 127.0.0.1:8000 -t . router.php > /tmp/gallery-http.log 2>&1 &
           trap 'kill "$!" 2>/dev/null || true' EXIT
           curl --retry 20 --retry-connrefused --retry-delay 1 --max-time 10 --fail --silent http://127.0.0.1:8000/ > /dev/null
-          php tests/web-entry.php
+          FONT_GALLERY_TEST_HOST_GUARD=1 php tests/web-entry.php
           php tests/integration.php
+          FONT_GALLERY_TEST_COMPARISON=1 php tests/comparison.php
           printf '%s\n' gallery-ci ephemeral-gallery-ci-password |
             timeout 120s script -q -e -c 'php tests/admin-api.php --large-uploads' /dev/null
       - name: Print local server diagnostics on failure

@@ -13,7 +13,8 @@
             {SIDEBAR_FILTERS}
 
             <!-- ФТ-1/4: карточки содержат предпросмотр, размер, CSS-код и ссылки на файлы. -->
-            <div id="catalog-results">
+            <section id="catalog-results" aria-labelledby="catalog-results-title">
+                <h2 class="visually-hidden" id="catalog-results-title">Результаты каталога</h2>
                 <!-- Дополнительная логика каталога: счетчик результатов и сортировка. -->
                 <div class="sort-bar">
                     <div class="sort-bar-count">
@@ -44,7 +45,7 @@
                 <nav class="pagination" id="catalog-pagination" aria-label="Страницы каталога">
                     {PAGINATION}
                 </nav>
-            </div>
+            </section>
         </div>
     </div>
 </main>

@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/request-origin.php';
+
 class HttpException extends RuntimeException
 {
     public function __construct(public readonly int $status, string $message)
@@ -20,21 +22,13 @@ function getRequestPath(): string
 
 function siteOrigin(): string
 {
-    $configured = getenv('FONT_GALLERY_SITE_URL');
-    if ($configured !== false && filter_var($configured, FILTER_VALIDATE_URL)) {
-        return rtrim($configured, '/');
+    $origin = configuredSiteOrigin();
+    if ($origin !== null) {
+        return $origin;
     }
-    $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-    if (!preg_match('/^[a-zA-Z0-9.-]+(?::[0-9]{1,5})?$/D', $host)) {
-        $host = 'localhost';
-    }
-    $scheme = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off' ? 'https' : 'http';
-    return $scheme . '://' . $host;
-}
-
-function getCanonicalUrl(): string
-{
-    return siteOrigin() . getRequestPath();
+    $scheme = !empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off' ? 'https' : 'http';
+    [$host, $port] = siteAuthority($_SERVER['HTTP_HOST'] ?? '', $scheme) ?? ['localhost', $scheme === 'https' ? 443 : 80];
+    return $scheme . '://' . $host . ($port === ($scheme === 'https' ? 443 : 80) ? '' : ':' . $port);
 }
 
 function getLastModifiedTimestamp(): int

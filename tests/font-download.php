@@ -57,6 +57,7 @@ function testCopyFile(array $file, $stream, string $bytes): void
 function copyVerifiedFontFile(array $file, $stream, ArchiveTestConnection $connection): void
 {
     checkArchive($connection->inTransaction(), 'Content is read inside the snapshot');
+    $GLOBALS['archiveReads'] = ($GLOBALS['archiveReads'] ?? 0) + 1;
     testCopyFile($file, $stream, $GLOBALS['archiveContent'][$file['id']]);
 }
 function recordFontDownload(int $id): void
@@ -85,6 +86,8 @@ function checkArchive(bool $condition, string $message): void
     $GLOBALS['checks']++;
 }
 
+$cacheHome = sys_get_temp_dir() . '/gallery-cache-test-' . bin2hex(random_bytes(6));
+define('BASE_DIR', $cacheHome);
 try {
     $content = [1 => "woff\0regular", 2 => "ttf\0regular", 3 => "woff\0bold-italic", 4 => "ttf\0bold-italic"];
     $font = ['id' => '6', 'family' => 'serif', 'files' => []];
@@ -178,16 +181,14 @@ try {
         checkArchive(str_contains($error->getMessage(), 'integrity') && $GLOBALS['archiveDownloads'] === 1, 'Failed archive is not counted');
     }
     checkArchive(!database()->inTransaction() && (glob(sys_get_temp_dir() . '/font-gallery-*') ?: []) === $before, 'Failed download rolls back snapshot and cleans files');
-    $cacheHome = sys_get_temp_dir() . '/gallery-cache-test-' . bin2hex(random_bytes(6));
-    define('BASE_DIR', $cacheHome);
     $cacheDir = BASE_DIR . '/.private/zip-cache';
     mkdir($cacheDir, 0700, true);
     putenv('FONT_GALLERY_ZIP_CACHE=1');
     try {
         $builds = 0;
-        $build = static function () use (&$builds, $font, $content): string {
+        $build = static function (string $staging) use (&$builds, $font, $content): string {
             $builds++;
-            return createFontArchive($font, 'Test', static fn ($file, $stream) => testCopyFile($file, $stream, $content[$file['id']]));
+            return createFontArchive($font, 'Test', static fn ($file, $stream) => testCopyFile($file, $stream, $content[$file['id']]), $staging);
         };
         $cacheFont = $font + ['slug' => 'family'];
         $first = openFontArchive($cacheFont, 'License', $build);
@@ -207,8 +208,45 @@ try {
         checkArchive(str_starts_with(stream_get_contents($first), "PK\x03\x04"), 'An opened ZIP survives eviction');
         fclose($first);
         checkArchive(glob($cacheDir . '/*.tmp') === [], 'No cache staging files after successful writes');
+        $GLOBALS['archiveContent'] = $content;
+        $_SERVER['REQUEST_METHOD'] = 'HEAD';
+        ob_start();
+        serveFontArchive(6);
+        ob_end_clean();
+        $reads = $GLOBALS['archiveReads'];
+        $downloads = $GLOBALS['archiveDownloads'];
+        ob_start();
+        serveFontArchive(6);
+        checkArchive(ob_get_clean() === '' && $GLOBALS['archiveReads'] === $reads
+            && $GLOBALS['archiveDownloads'] === $downloads, 'Warm HEAD does not read binaries or count a download');
+
+        putenv('FONT_GALLERY_ZIP_CACHE=0');
+        putenv('FONT_GALLERY_ZIP_BUILD_SLOTS=1');
+        $permit = null;
+        $first = openFontArchive($cacheFont, 'License', $build, $permit);
+        try {
+            try {
+                openFontArchive($cacheFont, 'License', $build);
+                throw new LogicException('Busy slot capacity not enforced');
+            } catch (HttpException $error) {
+                checkArchive($error->status === 503, 'Cold build fails promptly while the slot is held');
+            }
+        } finally {
+            fclose($first);
+            fclose($permit);
+        }
+        putenv('FONT_GALLERY_ZIP_MAX_SOURCE_BYTES=1');
+        try {
+            openFontArchive($cacheFont, 'License', $build);
+            throw new LogicException('Oversized spool accepted');
+        } catch (HttpException $error) {
+            checkArchive($error->status === 503, 'Cold build checks quota before creating archive');
+        }
+
     } finally {
         putenv('FONT_GALLERY_ZIP_CACHE');
+        putenv('FONT_GALLERY_ZIP_BUILD_SLOTS');
+        putenv('FONT_GALLERY_ZIP_MAX_SOURCE_BYTES');
         foreach (glob($cacheDir . '/*') as $file) {
             unlink($file);
         }
@@ -221,6 +259,17 @@ try {
     fwrite(STDERR, $error->getMessage() . "\n");
     $exitCode = 1;
 } finally {
+    $buildDir = sys_get_temp_dir() . '/gallery-zip-build-' . substr(hash('sha256', BASE_DIR), 0, 24);
+    if (is_dir($buildDir)) {
+        foreach (new FilesystemIterator($buildDir) as $entry) {
+            if ($entry->isDir()) {
+                rmdir($entry->getPathname());
+            } else {
+                unlink($entry->getPathname());
+            }
+        }
+        rmdir($buildDir);
+    }
     if ($readerOpen) {
         $reader->close();
     }

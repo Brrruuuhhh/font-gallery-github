@@ -4,12 +4,13 @@ declare(strict_types=1);
 require_once __DIR__ . '/font-archive-cache.php';
 
 /** Собираем архив на диске, поскольку шрифт может содержать несколько начертаний и много крупных файлов. */
-function createFontArchive(array $font, string $license, callable $copyFile): string
+function createFontArchive(array $font, string $license, callable $copyFile, ?string $staging = null): string
 {
     if (!class_exists(ZipArchive::class)) {
         throw new HttpException(503, 'Скачивание архива временно недоступно. Выберите отдельный файл шрифта.');
     }
-    $path = tempnam(sys_get_temp_dir(), 'font-gallery-zip-');
+    $staging ??= sys_get_temp_dir();
+    $path = tempnam($staging, 'font-gallery-zip-');
     if ($path === false) {
         throw new RuntimeException('Cannot create a font archive.');
     }
@@ -24,7 +25,7 @@ function createFontArchive(array $font, string $license, callable $copyFile): st
         $open = true;
         $fileUrls = [];
         foreach ($font['files'] as $file) {
-            $temporary = tempnam(sys_get_temp_dir(), 'font-gallery-file-');
+            $temporary = tempnam($staging, 'font-gallery-file-');
             if ($temporary === false) {
                 throw new RuntimeException('Cannot prepare an archive entry.');
             }
@@ -76,7 +77,7 @@ function createFontArchive(array $font, string $license, callable $copyFile): st
 function serveFontArchive(int $id): void
 {
     $connection = database();
-    $archive = null;
+    $archive = $permit = null;
     try {
         // Чтение в одной транзакции не позволяет смешать файлы из разных версий записи о шрифте.
         $connection->beginTransaction();
@@ -90,8 +91,8 @@ function serveFontArchive(int $id): void
             throw new HttpException(404, 'Лицензия шрифта не найдена.');
         }
         $archive = openFontArchive($font, $license['license_text'],
-            static fn () => createFontArchive($font, $license['license_text'],
-                static fn ($file, $destination) => copyVerifiedFontFile($file, $destination, $connection)));
+            static fn ($staging) => createFontArchive($font, $license['license_text'],
+                static fn ($file, $destination) => copyVerifiedFontFile($file, $destination, $connection), $staging), $permit);
         $connection->commit();
         $size = fstat($archive)['size'] ?? false;
         if ($size === false) {
@@ -109,11 +110,17 @@ function serveFontArchive(int $id): void
             fpassthru($archive);
         }
     } finally {
-        if ($connection->inTransaction()) {
-            $connection->rollBack();
-        }
-        if ($archive !== null) {
-            fclose($archive);
+        try {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+        } finally {
+            if ($archive !== null) {
+                fclose($archive);
+            }
+            if ($permit !== null) {
+                fclose($permit);
+            }
         }
     }
 }
