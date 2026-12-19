@@ -41,6 +41,13 @@ function entryCheck(bool $condition, string $label): void
 }
 
 try {
+    if (getenv('FONT_GALLERY_TEST_HOST_GUARD') === '1') {
+        foreach (['/catalog', '/static/styles.css', '/admin/', '/api/admin/fonts'] as $path) {
+            $wrongHost = entryRequest($path, 'HEAD', ['Host: unknown.invalid']);
+            entryCheck($wrongHost['status'] === 421 && $wrongHost['body'] === ''
+                && $wrongHost['headers']['x-robots-tag'] === 'noindex', 'Unknown host is rejected: ' . $path);
+        }
+    }
     $redirect = entryRequest('/admin');
     entryCheck($redirect['status'] === 308 && $redirect['headers']['location'] === '/admin/', 'Admin URL has a canonical trailing slash');
     $index = entryRequest('/admin/');

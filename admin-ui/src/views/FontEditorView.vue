@@ -20,25 +20,35 @@ const font = computed(() => (editing.value ? record.value : emptyFont()))
 const saveError = ref('')
 const fieldErrors = ref({})
 const saving = ref(false)
+const conflict = ref(false)
 watch(
   () => route.fullPath,
   () => {
+    conflict.value = false
     saveError.value = ''
     fieldErrors.value = {}
   },
 )
 onBeforeRouteLeave(() => !saving.value || !auth.authenticated)
 
+async function reloadVersion() {
+  conflict.value = false
+  saveError.value = ''
+  fieldErrors.value = {}
+  await load()
+}
+
 async function save(value) {
-  if (saving.value) return
+  if (saving.value || conflict.value) return
   saveError.value = ''
   fieldErrors.value = {}
   saving.value = true
   try {
-    await store.saveFont(value)
+    await store.saveFont({ ...value, revision: font.value?.revision })
     saving.value = false
     await router.push('/fonts')
   } catch (cause) {
+    conflict.value = cause.status === 412
     saveError.value = cause.message
     fieldErrors.value = cause.fields ?? {}
   } finally {
@@ -68,6 +78,10 @@ async function save(value) {
         </p>
       </div>
       <RouterLink class="btn" to="/fonts" title="К списку шрифтов">← К списку</RouterLink>
+    </div>
+    <div v-if="conflict" class="form-status" role="status">
+      <p>Ваш черновик не изменён. Перечитайте или скопируйте его перед загрузкой новой версии.</p>
+      <button class="btn" type="button" @click="reloadVersion">Загрузить новую версию и сбросить черновик</button>
     </div>
     <FontForm
       :key="route.fullPath"

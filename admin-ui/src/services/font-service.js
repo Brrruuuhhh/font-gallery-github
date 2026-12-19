@@ -16,11 +16,12 @@ export async function saveFont(font) {
     method: font.id === null ? 'POST' : 'PUT',
     url: font.id === null ? '/fonts' : `/fonts/${font.id}`,
     data: fontRequestBody(font),
+    headers: font.id === null ? undefined : { 'If-Match': font.revision },
     timeout: 120000,
   })
   return response.data.data
 }
 
-export async function deleteFont(id) {
-  await api.delete(`/fonts/${id}`)
+export async function deleteFont(id, revision) {
+  await api.delete(`/fonts/${id}`, { headers: { 'If-Match': revision } })
 }

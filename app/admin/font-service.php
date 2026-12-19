@@ -21,6 +21,8 @@ function adminFontData(array $font): array
         'faces' => array_values($faces),
     ];
     if (isset($font['licenseText'], $font['sourceUrl'])) {
+        unset($result['downloads']); // Live statistics are not part of this editable representation.
+        $result['revision'] = adminFontRevision((int) $font['id'], (string) $font['revision']);
         $result += ['licenseText' => $font['licenseText'], 'sourceUrl' => $font['sourceUrl']];
     }
     return $result;
@@ -61,9 +63,52 @@ function adminFontList(array $query): array
     ];
 }
 
-function adminGetFont(int $id): array
+function adminFontRevision(int $id, string $revision): string
 {
-    $font = adminFindFont($id, adminDatabase());
+    return '"font-' . $id . '-r' . $revision . '"';
+}
+
+function adminRequireRevision(): string
+{
+    $value = trim($_SERVER['HTTP_IF_MATCH'] ?? '');
+    if ($value === '') {
+        throw new ApiException(428, 'REVISION_REQUIRED', 'Сначала загрузите текущую версию шрифта.');
+    }
+    if (!preg_match('/^"font-[1-9][0-9]{0,14}-r[1-9][0-9]{0,18}"$/D', $value)) {
+        throw new ApiException(400, 'INVALID_REVISION', 'Передайте один точный ETag в заголовке If-Match.');
+    }
+    return $value;
+}
+
+function adminCheckRevision(PDO $connection, int $id, string $expected): void
+{
+    $revision = adminQuery($connection, 'SELECT revision FROM fonts WHERE id = ? FOR UPDATE', [$id])->fetchColumn();
+    if ($revision === false) {
+        throw new ApiException(404, 'FONT_NOT_FOUND', 'Шрифт не найден. Возможно, он был удалён.');
+    }
+    if ($expected !== adminFontRevision($id, (string) $revision)) {
+        throw new ApiException(412, 'REVISION_CONFLICT', 'Шрифт изменился в другой вкладке. Загрузите текущую версию.');
+    }
+}
+
+function adminGetFont(int $id, ?PDO $connection = null): array
+{
+    if ($connection === null) {
+        $connection = adminDatabase();
+        $connection->beginTransaction();
+        try {
+            $connection->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+            $record = adminGetFont($id, $connection);
+            $connection->commit();
+            return $record;
+        } catch (Throwable $error) {
+            if ($connection->inTransaction()) {
+                $connection->rollBack();
+            }
+            throw $error;
+        }
+    }
+    $font = adminFindFont($id, $connection);
     if ($font === null) {
         throw new ApiException(404, 'FONT_NOT_FOUND', 'Шрифт не найден. Возможно, он был удалён.');
     }
@@ -106,14 +151,14 @@ function adminCheckOwnership(array &$font, array $faces, array $files): void
     unset($face);
 }
 
-function adminSaveFont(?int $id, array $payload, array $uploads): array
+function adminSaveFont(?int $id, array $payload, array $uploads, ?string $expected): array
 {
     $font = adminValidateFont($payload, $uploads);
     $connection = adminDatabase();
     $connection->beginTransaction();
     try {
-        if ($id !== null && !adminQuery($connection, 'SELECT id FROM fonts WHERE id = ? FOR UPDATE', [$id])->fetchColumn()) {
-            throw new ApiException(404, 'FONT_NOT_FOUND', 'Шрифт не найден. Возможно, он был удалён.');
+        if ($id !== null) {
+            adminCheckRevision($connection, $id, $expected ?? throw new LogicException('Missing revision'));
         }
         $faces = $id === null ? [] : adminStoredFaces($id, $connection);
         $files = $id === null ? [] : adminStoredFiles($id, $connection);
@@ -126,6 +171,7 @@ function adminSaveFont(?int $id, array $payload, array $uploads): array
         }
         adminPersistFaces($id, $font, $files, $connection);
         adminPersistTags($id, $font['tags'], $connection);
+        $saved = adminGetFont($id, $connection);
         $connection->commit();
     } catch (Throwable $error) {
         if ($connection->inTransaction()) {
@@ -136,17 +182,16 @@ function adminSaveFont(?int $id, array $payload, array $uploads): array
         }
         throw $error;
     }
-    return adminGetFont($id);
+    return $saved;
 }
 
-function adminDeleteFont(int $id): void
+function adminDeleteFont(int $id, string $expected): void
 {
     $connection = adminDatabase();
     $connection->beginTransaction();
     try {
-        if (!adminQuery($connection, 'DELETE FROM fonts WHERE id = ? RETURNING id', [$id])->fetchColumn()) {
-            throw new ApiException(404, 'FONT_NOT_FOUND', 'Шрифт не найден. Возможно, он уже удалён.');
-        }
+        adminCheckRevision($connection, $id, $expected);
+        adminQuery($connection, 'DELETE FROM fonts WHERE id = ?', [$id]);
         $connection->exec('UPDATE catalog_state SET changed_at = clock_timestamp() WHERE id = 1');
         $connection->commit();
     } catch (Throwable $error) {

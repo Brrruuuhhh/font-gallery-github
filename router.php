@@ -1,11 +1,17 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/app/request-origin.php';
+if (!siteRequestAllowed()) {
+    return true;
+}
+
 // Без обработки PHP выдаются только разрешённые общедоступные файлы. Исходные данные и настройки недоступны извне.
 $path = rawurldecode(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/');
 $segments = explode('/', trim($path, '/'));
 $protected = ['app', 'database', 'scripts', 'tests', 'data', 'includes', 'pages', 'fonts', 'vendor', 'archive', 'admin-ui'];
-$forbidden = in_array($segments[0] ?? '', $protected, true);
+$fontPage = preg_match('~^/fonts(?:/[a-z0-9][a-z0-9-]{0,99})?/?$~D', $path);
+$forbidden = !$fontPage && in_array($segments[0] ?? '', $protected, true);
 foreach ($segments as $segment) {
     $forbidden = $forbidden || str_starts_with($segment, '.') || str_contains($segment, "\0") || str_contains($segment, '\\');
 }

@@ -8,7 +8,8 @@
     <!-- НФТ-6: обработчик подставляет для каждой страницы собственные заголовок title и описание description. -->
     <title>{PAGE_TITLE}</title>
     <meta name="description" content="{PAGE_DESCRIPTION}">
-    <link rel="canonical" href="{CANONICAL_URL}">
+    {CANONICAL_LINK}
+    {ROBOTS_META}
     <!-- НФТ-20: Open Graph для корректного отображения ссылки в социальных сетях. -->
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Галерея Шрифтов">
@@ -21,9 +22,7 @@
     <link rel="stylesheet" href="{STYLESHEET_URL}">
     {FONT_STYLESHEET}
     <!-- НФТ-19: базовая микроразметка Schema.org в формате JSON-LD. -->
-    <script type="application/ld+json">
-{SCHEMA_JSON}
-    </script>
+    {SCHEMA}
 </head>
 <body class="flex-col min-h-screen">
     <!-- НФТ-7: семантическая шапка и навигация сайта. -->

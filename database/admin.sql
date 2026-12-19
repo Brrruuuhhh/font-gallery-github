@@ -31,3 +31,21 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- Fixed-size, shared login budgets: slot 0 is global; remaining slots are hashed peer buckets.
+-- No raw addresses are stored, and arbitrary traffic cannot create new rows.
+CREATE TABLE IF NOT EXISTS admin_login_buckets (
+    slot smallint PRIMARY KEY CHECK (slot BETWEEN 0 AND 4096),
+    attempts smallint NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 30),
+    expires_at bigint NOT NULL DEFAULT 0
+);
+INSERT INTO admin_login_buckets (slot)
+SELECT generate_series(0, 4096) ON CONFLICT (slot) DO NOTHING;
+
+-- Server-side JWT sessions. Login limits the active rows atomically.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    id char(32) PRIMARY KEY,
+    account_id smallint NOT NULL REFERENCES admin_accounts(id) ON DELETE CASCADE,
+    expires_at bigint NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);

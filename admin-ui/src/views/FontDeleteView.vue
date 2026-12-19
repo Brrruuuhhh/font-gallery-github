@@ -20,21 +20,29 @@ const {
 } = useFontRecord(() => route.params.id)
 const error = ref('')
 const removing = ref(false)
+const conflict = ref(false)
 onBeforeRouteLeave(() => !removing.value || !auth.authenticated)
 
 async function remove() {
-  if (removing.value) return
+  if (removing.value || conflict.value || !font.value) return
   error.value = ''
   removing.value = true
   try {
-    await store.removeFont(route.params.id)
+    await store.removeFont(route.params.id, font.value.revision)
     removing.value = false
     await router.push('/fonts')
   } catch (cause) {
+    conflict.value = cause.status === 412
     error.value = cause.message
   } finally {
     removing.value = false
   }
+}
+
+async function reloadVersion() {
+  conflict.value = false
+  error.value = ''
+  await load()
 }
 </script>
 
@@ -60,7 +68,8 @@ async function remove() {
     <p v-if="error" class="form-status error-summary" role="alert">{{ error }}</p>
     <div class="delete-actions">
       <RouterLink class="btn" to="/fonts" title="К списку шрифтов">Отмена</RouterLink>
-      <button class="btn btn-danger" type="button" :disabled="removing" @click="remove">
+      <button v-if="conflict" class="btn" type="button" @click="reloadVersion">Посмотреть текущую версию</button>
+      <button v-else class="btn btn-danger" type="button" :disabled="removing" @click="remove">
         {{ removing ? 'Удаление…' : 'Удалить шрифт' }}
       </button>
     </div>

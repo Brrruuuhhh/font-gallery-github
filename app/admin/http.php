@@ -2,6 +2,9 @@
 declare(strict_types=1);
 
 const ADMIN_MAX_BODY = 134217728;
+// Включает UTF-8/Unicode escapes для всех разрешённых полей, включая текст лицензии.
+const ADMIN_MAX_METADATA = 4194304;
+const ADMIN_MAX_CREDENTIALS = 8192;
 
 final class ApiException extends RuntimeException
 {
@@ -10,6 +13,7 @@ final class ApiException extends RuntimeException
         public readonly string $errorCode,
         string $message,
         public readonly array $fields = [],
+        public readonly ?int $retryAfter = null,
     ) {
         parent::__construct($message);
     }
@@ -30,6 +34,9 @@ function adminErrorResponse(ApiException $error): void
 {
     if ($error->status === 401) {
         header('WWW-Authenticate: Bearer realm="font-gallery-admin"');
+    }
+    if ($error->retryAfter !== null) {
+        header('Retry-After: ' . $error->retryAfter);
     }
     $details = ['code' => $error->errorCode, 'message' => $error->getMessage()];
     if ($error->fields) {
@@ -68,7 +75,9 @@ function adminCors(array $methods): void
         }
         header('Access-Control-Allow-Origin: ' . $origin);
         header('Access-Control-Allow-Methods: ' . implode(', ', [...$methods, 'OPTIONS']));
-        header('Access-Control-Allow-Headers: Authorization, Content-Type');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, If-Match');
+        header('Access-Control-Expose-Headers: ETag');
+        header('Access-Control-Expose-Headers: Retry-After');
     }
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'OPTIONS') {
         return;
@@ -79,7 +88,7 @@ function adminCors(array $methods): void
         throw new ApiException(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
     }
     $headers = array_filter(array_map('trim', explode(',', strtolower($_SERVER['HTTP_ACCESS_CONTROL_REQUEST_HEADERS'] ?? ''))));
-    if (array_diff($headers, ['authorization', 'content-type'])) {
+    if (array_diff($headers, ['authorization', 'content-type', 'if-match'])) {
         throw new ApiException(403, 'HEADERS_NOT_ALLOWED', 'Заголовки запроса не разрешены.');
     }
 }
@@ -87,41 +96,55 @@ function adminCors(array $methods): void
 function adminDecodeJson(string $json): array
 {
     try {
-        $value = json_decode($json, false, 64, JSON_THROW_ON_ERROR);
-        if (!$value instanceof stdClass) {
+        if (!str_starts_with(ltrim($json, " \t\n\r"), '{')) {
             throw new JsonException('An object is required.');
         }
-        return json_decode($json, true, 64, JSON_THROW_ON_ERROR);
+        // Проверяем корневой тип без второго декодирования всего дерева JSON.
+        return json_decode($json, true, 16, JSON_THROW_ON_ERROR);
     } catch (JsonException) {
         throw new ApiException(400, 'INVALID_JSON', 'Передайте корректный JSON-объект.');
     }
 }
 
-/** Читаем тело запроса один раз: PHP не заполняет $_FILES автоматически при отправке формы с файлами методом PUT. */
+function adminCheckMetadataSize(int $size, int $limit): void
+{
+    if ($size > $limit) {
+        throw new ApiException(413, 'REQUEST_TOO_LARGE', 'Превышен допустимый размер сведений в запросе.');
+    }
+}
+
+/** PHP не заполняет $_FILES для PUT и при выключенном enable_post_data_reading. */
 function adminRequestData(bool $allowFiles = false): array
 {
-    if ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > ADMIN_MAX_BODY) {
+    $length = (int) ($_SERVER['CONTENT_LENGTH'] ?? 0);
+    if ($length > ADMIN_MAX_BODY) {
         throw new ApiException(413, 'REQUEST_TOO_LARGE', 'Общий размер запроса превышает 128 МБ.');
     }
     $type = strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0]));
     if ($type === 'application/json') {
-        $body = file_get_contents('php://input', false, null, 0, ADMIN_MAX_BODY + 1);
-        if ($body === false || strlen($body) > ADMIN_MAX_BODY) {
-            throw new ApiException(413, 'REQUEST_TOO_LARGE', 'Общий размер запроса превышает 128 МБ.');
+        $limit = $allowFiles ? ADMIN_MAX_METADATA : ADMIN_MAX_CREDENTIALS;
+        adminCheckMetadataSize($length, $limit);
+        $body = file_get_contents('php://input', false, null, 0, $limit + 1);
+        if ($body === false) {
+            throw new ApiException(400, 'INVALID_JSON', 'Не удалось прочитать тело запроса.');
         }
+        adminCheckMetadataSize(strlen($body), $limit);
         return [adminDecodeJson($body), []];
     }
     if ($allowFiles && $type === 'multipart/form-data') {
         try {
             [$fields, $files] = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+                && filter_var(ini_get('enable_post_data_reading'), FILTER_VALIDATE_BOOLEAN)
                 ? [$_POST, $_FILES]
-                : request_parse_body(['post_max_size' => '128M', 'upload_max_filesize' => '20M', 'max_file_uploads' => 108]);
+                : request_parse_body(['post_max_size' => '128M', 'upload_max_filesize' => '20M',
+                    'max_file_uploads' => 108, 'max_input_vars' => 1, 'max_multipart_body_parts' => 109]);
         } catch (RequestParseBodyException) {
             throw new ApiException(400, 'INVALID_MULTIPART', 'Не удалось прочитать сведения и файлы запроса.');
         }
         if (!isset($fields['data']) || !is_string($fields['data']) || count($fields) !== 1) {
             throw new ApiException(400, 'INVALID_MULTIPART', 'Передайте сведения о шрифте в поле data.');
         }
+        adminCheckMetadataSize(strlen($fields['data']), ADMIN_MAX_METADATA);
         return [adminDecodeJson($fields['data']), $files];
     }
     throw new ApiException(415, 'UNSUPPORTED_MEDIA_TYPE', 'Формат запроса не поддерживается.');

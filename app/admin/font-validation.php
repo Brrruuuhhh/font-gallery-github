@@ -12,9 +12,16 @@ const ADMIN_MAX_FILE = 20971520;
 
 function adminFontSignature(string $content, string $format): bool
 {
-    $size = strlen($content);
+    return adminFontDirectory($content, strlen($content), $format);
+}
+
+/** Размер самого большого проверяемого каталога: заголовок WOFF + 4096 записей по 20 байт. */
+const ADMIN_FONT_DIRECTORY_BYTES = 44 + 4096 * 20;
+
+function adminFontDirectory(string $content, int $size, string $format): bool
+{
     $magic = substr($content, 0, 4);
-    if ($size < 12 || $size > ADMIN_MAX_FILE) {
+    if ($size < 12 || $size > ADMIN_MAX_FILE || strlen($content) < min($size, ADMIN_FONT_DIRECTORY_BYTES)) {
         return false;
     }
     $u16 = static fn (int $offset): int => unpack('n', substr($content, $offset, 2))[1];
@@ -88,16 +95,21 @@ function adminUploadedFile(array $file, string $field): array
         || !in_array($format, ADMIN_FORMATS, true)) {
         throw new ApiException(422, 'VALIDATION_ERROR', 'Проверьте имя и формат файла.', [$field => 'Допустимы TTF, OTF, WOFF и WOFF2; имя — до 150 символов.']);
     }
-    $content = file_get_contents($file['tmp_name']);
-    if ($content === false || !adminFontSignature($content, $format)) {
+    $path = $file['tmp_name'];
+    $directory = file_get_contents($path, false, null, 0, ADMIN_FONT_DIRECTORY_BYTES);
+    if ($directory === false || !adminFontDirectory($directory, $size, $format)) {
         throw new ApiException(422, 'VALIDATION_ERROR', 'Файл не соответствует формату шрифта.', [$field => 'Выберите корректный файл шрифта.']);
     }
-    $mime = (new finfo(FILEINFO_MIME_TYPE))->buffer($content);
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($path);
     if (!in_array($mime, ADMIN_MIMES, true)) {
         throw new ApiException(422, 'VALIDATION_ERROR', 'Тип файла не соответствует шрифту.', [$field => 'Выберите корректный файл шрифта.']);
     }
-    return ['name' => $name, 'format' => $format, 'size' => $size, 'content' => $content,
-        'mime' => 'font/' . $format, 'sha256' => hash('sha256', $content)];
+    $sha256 = hash_file('sha256', $path);
+    if ($sha256 === false) {
+        throw new RuntimeException('Cannot hash the uploaded font.');
+    }
+    return ['name' => $name, 'format' => $format, 'size' => $size, 'path' => $path,
+        'mime' => 'font/' . $format, 'sha256' => $sha256];
 }
 
 /** Приводим сведения из JSON и формы с файлами к общему виду до начала транзакции. */

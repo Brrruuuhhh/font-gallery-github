@@ -60,6 +60,23 @@ function apiMultipart(string $method, string $path, array $payload, array $files
     return apiRequest($method, $path, $body, [...$headers, 'Content-Type: multipart/form-data; boundary=' . $boundary]);
 }
 
+/** libcurl передаёт крупные файлы с диска, не заполняя память всего процесса теста. */
+function apiLargeUpload(array $payload, string $path, array $headers): array
+{
+    $parts = ['data' => json_encode($payload, JSON_THROW_ON_ERROR)];
+    foreach ($payload['faces'] as $face) {
+        $parts[$face['files'][0]['upload']] = new CURLFile($path, 'font/ttf', 'large.ttf');
+    }
+    $handle = curl_init('http://127.0.0.1:8000/api/admin/fonts');
+    curl_setopt_array($handle, [CURLOPT_POSTFIELDS => $parts, CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 90]);
+    $body = curl_exec($handle);
+    if ($body === false) {
+        throw new RuntimeException('Не удалось отправить пакет больших файлов на тестовый сервер.');
+    }
+    return ['status' => curl_getinfo($handle, CURLINFO_RESPONSE_CODE), 'json' => json_decode($body, true)];
+}
+
 function apiPayload(array $font): array
 {
     $payload = array_intersect_key($font, array_flip([
@@ -75,6 +92,7 @@ function apiPayload(array $font): array
 
 $created = [];
 $headers = [];
+$large = null;
 $failed = false;
 try {
     if (!is_file(BASE_DIR . '/vendor/autoload.php') || !is_file(BASE_DIR . '/.private/admin.php')) {
@@ -95,12 +113,16 @@ try {
     $response = apiJson('POST', '/api/admin/auth', ['login' => $login, 'password' => bin2hex(random_bytes(24))], []);
     apiExpect($response['status'] === 401, 'Неверный пароль: 401');
     $response = apiJson('POST', '/api/admin/auth', ['login' => $login, 'password' => $password], ['Origin: ' . $origin]);
+    $second = apiJson('POST', '/api/admin/auth', ['login' => $login, 'password' => $password], ['Origin' => $origin]);
     unset($password);
     if ($response['status'] !== 200 || !is_string($response['json']['data']['token'] ?? null)) {
         throw new RuntimeException('Вход не выполнен. Проверьте учётные данные и готовность API; ответ ' . $response['status'] . '.');
     }
     $token = $response['json']['data']['token'];
     $headers = ['Authorization: Bearer ' . $token, 'Origin: ' . $origin];
+    $secondHeaders = ['Authorization: Bearer ' . ($second['json']['data']['token'] ?? ''), 'Origin: ' . $origin];
+    apiExpect($second['status'] === 200 && $secondHeaders[0] !== $headers[0], 'Вторая вкладка получает отдельную сессию');
+    apiExpect($response['json']['data']['expiresAt'] <= time() + 900, 'Срок JWT не превышает 15 минут');
     apiExpect(true, 'Вход выполнен; пароль и токен не выводятся');
     $parts = explode('.', $token);
     $parts[1] = rtrim(strtr(base64_encode('{"sub":"2"}'), '+/', '-_'), '=');
@@ -110,7 +132,7 @@ try {
         'sub' => '1', 'role' => 'admin', 'iat' => time() - 120, 'exp' => time() - 60], $config['jwt_secret'], 'HS256');
     apiExpect(apiRequest('GET', $root, null, ['Authorization: Bearer ' . $expired])['status'] === 401, 'Просроченный токен: 401');
     $viewer = Firebase\JWT\JWT::encode(['iss' => $config['issuer'], 'aud' => $config['audience'],
-        'sub' => '1', 'role' => 'viewer', 'iat' => time(), 'exp' => time() + 60], $config['jwt_secret'], 'HS256');
+        'sub' => '1', 'role' => 'viewer', 'jti' => str_repeat('a', 32), 'iat' => time(), 'exp' => time() + 60], $config['jwt_secret'], 'HS256');
     apiExpect(apiRequest('GET', $root, null, ['Authorization: Bearer ' . $viewer])['status'] === 403, 'Нет административного права: 403');
     unset($expired, $viewer, $config);
     $list = apiRequest('GET', $root . '?perPage=1', null, $headers);
@@ -138,8 +160,11 @@ try {
     $font = $response['json']['data'];
     $id = $font['id'];
     apiExpect(($response['headers']['location'] ?? '') === $root . '/' . $id, 'POST возвращает Location');
-    $detail = apiRequest('GET', $root . '/' . $id, null, $headers)['json']['data'];
-    apiExpect($detail['licenseText'] === trim($payload['licenseText']) && $detail['downloads'] === 0, 'GET возвращает сохранённые сведения без увеличения счётчика');
+    $detail = apiRequest('GET', $root . '/' . $id, null, $secondHeaders);
+    $firstEditHeaders = [...$headers, 'If-Match: ' . $font['revision']];
+    $secondEditHeaders = [...$secondHeaders, 'If-Match: ' . $detail['headers']['etag']];
+    apiExpect($detail['json']['data']['licenseText'] === trim($payload['licenseText'])
+        && $detail['headers']['etag'] === $font['revision'], 'GET возвращает сохранённые сведения и ревизию');
     $fileId = $font['faces'][0]['files'][0]['id'];
     $preview = apiRequest('GET', '/font-files/' . $fileId);
     apiExpect($preview['status'] === 200 && hash('sha256', $preview['body']) === hash_file('sha256', $files['file_0']), 'Из PostgreSQL возвращаются исходные байты WOFF');
@@ -149,25 +174,67 @@ try {
     $update['name'] .= ' edited';
     // Меняем характеристики начертаний местами, сохраняя идентификаторы: отложенная проверка уникальности должна это разрешать.
     [$update['faces'][0]['weight'], $update['faces'][1]['weight']] = [$update['faces'][1]['weight'], $update['faces'][0]['weight']];
-    $response = apiJson('PUT', $root . '/' . $id, $update, $headers);
+    apiExpect(apiJson('PUT', $root . '/' . $id, $update, $headers)['status'] === 428, 'Отсутствующий If-Match отклонён');
+    apiExpect(apiRequest('GET', '/font-files/' . $fileId . '/download')['status'] === 200
+        && apiRequest('GET', $root . '/' . $id, null, $headers)['headers']['etag'] === $font['revision'],
+        'Скачивание не меняет версию редактирования');
+    $response = apiJson('PUT', $root . '/' . $id, $update, $firstEditHeaders);
     apiExpect($response['status'] === 200 && $response['json']['data']['name'] === $update['name'], 'PUT JSON: изменение сведений и обмен начертаний');
     $updated = $response['json']['data'];
-    $response = apiJson('PUT', $root . '/' . $id, $update, $headers);
+    $editHeaders = [...$headers, 'If-Match: ' . $updated['revision']];
+    $stale = $update;
+    $stale['name'] .= ' stale edit';
+    apiExpect(apiJson('PUT', $root . '/' . $id, $stale, $secondEditHeaders)['status'] === 412
+        && apiRequest('DELETE', $root . '/' . $id, null, $secondEditHeaders)['status'] === 412,
+        'Устаревшие правка и удаление во второй вкладке отклонены');
+    $response = apiJson('PUT', $root . '/' . $id, $update, $editHeaders);
     apiExpect($response['status'] === 200 && $response['json']['data'] === $updated, 'Повторный PUT сохраняет те же идентификаторы и данные');
     $update = apiPayload($updated);
     $faceIndex = array_find_key($update['faces'], static fn (array $face): bool => $face['files'][0]['id'] === $fileId);
     $update['faces'][$faceIndex]['files'] = [['upload' => 'file_0']];
     $replacement = ['file_0' => BASE_DIR . '/database/fixtures/roboto/roboto.woff'];
-    $response = apiMultipart('PUT', $root . '/' . $id, $update, $replacement, $headers);
+    $response = apiMultipart('PUT', $root . '/' . $id, $update, $replacement, $editHeaders);
     apiExpect($response['status'] === 200, 'PUT multipart читает новый файл');
     $updated = $response['json']['data'];
-    $response = apiMultipart('PUT', $root . '/' . $id, $update, $replacement, $headers);
+    $editHeaders = [...$headers, 'If-Match: ' . $updated['revision']];
+    $response = apiMultipart('PUT', $root . '/' . $id, $update, $replacement, $editHeaders);
     apiExpect($response['status'] === 200 && $response['json']['data'] === $updated, 'Повторная загрузка не создаёт копий файлов');
     $preview = apiRequest('GET', '/font-files/' . $fileId);
-    apiExpect($preview['status'] === 200 && hash('sha256', $preview['body']) === hash_file('sha256', $replacement['file_0']), 'Замена обновляет байты, сохраняя идентификатор файла');
+    apiExpect($preview['status'] === 200 && hash('sha256', $preview['body']) === hash_file('sha256', $replacement['file_0'])
+        && $preview['headers']['etag'] === '"' . hash('sha256', $preview['body']) . '"',
+        'Замена обновляет байты и ETag, сохраняя идентификатор файла');
+    if (in_array('--large-uploads', $argv, true)) {
+        $large = tmpfile();
+        if ($large === false) {
+            throw new RuntimeException('Не удалось создать временный файл.');
+        }
+        $bytes = 20 * 1024 * 1024;
+        $ttf = file_get_contents(BASE_DIR . '/database/fixtures/lora/lora.ttf');
+        apiExpect(fwrite($large, $ttf) === strlen($ttf) && ftruncate($large, $bytes),
+            'Создан корректный тестовый TTF на пределе 20 МиБ');
+        $largePath = stream_get_meta_data($large)['uri'];
+        $batch = $payload;
+        $batch['faces'] = [];
+        for ($index = 0; $index < 6; $index++) {
+            $batch['faces'][] = ['weight' => ($index + 1) * 100, 'style' => 'normal', 'files' => [['upload' => 'file_' . $index]]];
+        }
+        $largeResponse = apiLargeUpload($batch, $largePath, $headers);
+        $largeFont = $largeResponse['json']['data'] ?? [];
+        if (isset($largeFont['id'])) {
+            $created[] = $largeFont['id'];
+        }
+        apiExpect($largeResponse['status'] === 201 && count($largeFont['faces'] ?? []) === 6,
+            'POST: пакет из шести файлов по 20 МиБ действует в пределах 128 МиБ');
+        $largeId = $largeFont['faces'][0]['files'][0]['id'];
+        $largePreview = apiRequest('GET', '/font-files/' . $largeId);
+        apiExpect($largePreview['status'] === 200 && strlen($largePreview['body']) === $bytes
+            && hash('sha256', $largePreview['body']) === hash_file('sha256', $largePath),
+            'GET: файл размером 20 МиБ передан полностью и соответствует контрольной сумме');
+        unset($largePreview);
+    }
     $bad = apiPayload($updated);
     $bad['name'] = '';
-    apiExpect(apiJson('PUT', $root . '/' . $id, $bad, $headers)['status'] === 422, 'Неверные поля: 422');
+    apiExpect(apiJson('PUT', $root . '/' . $id, $bad, $editHeaders)['status'] === 422, 'Неверные поля: 422');
     $response = apiMultipart('POST', $root, $payload, $files, $headers);
     if (isset($response['json']['data']['id'])) {
         $created[] = $response['json']['data']['id'];
@@ -176,17 +243,23 @@ try {
     $bad = apiPayload($updated);
     $bad['name'] = 'Must not persist';
     $bad['faces'][0]['files'] = [['id' => $response['json']['data']['faces'][0]['files'][0]['id']]];
-    apiExpect(apiJson('PUT', $root . '/' . $id, $bad, $headers)['status'] === 422, 'Файл другого шрифта отклонён');
+    apiExpect(apiJson('PUT', $root . '/' . $id, $bad, $editHeaders)['status'] === 422, 'Файл другого шрифта отклонён');
     apiExpect(apiRequest('GET', $root . '/' . $id, null, $headers)['json']['data'] === $updated, 'Ошибки не оставили частичных изменений');
     foreach ($created as $createdId) {
-        $response = apiRequest('DELETE', $root . '/' . $createdId, null, $headers);
+        $current = apiRequest('GET', $root . '/' . $createdId, null, $headers);
+        $deleteHeaders = [...$headers, 'If-Match: ' . $current['headers']['etag']];
+        $response = apiRequest('DELETE', $root . '/' . $createdId, null, $deleteHeaders);
         apiExpect($response['status'] === 204 && $response['body'] === '', 'DELETE ' . $createdId . ': 204 без тела');
-        apiExpect(apiRequest('DELETE', $root . '/' . $createdId, null, $headers)['status'] === 404, 'Повторный DELETE: 404');
+        apiExpect(apiRequest('DELETE', $root . '/' . $createdId, null, $deleteHeaders)['status'] === 404, 'Повторный DELETE: 404');
     }
     apiExpect(apiRequest('GET', $root . '/' . $id, null, $headers)['status'] === 404
         && apiRequest('GET', '/font-files/' . $fileId)['status'] === 404, 'Удалены запись и двоичный файл');
     $remaining = apiRequest('GET', $root . '?perPage=1', null, $headers)['json']['pagination']['catalogTotal'];
     apiExpect($remaining === $initialTotal, 'Количество исходных шрифтов сохранено');
+    apiExpect(apiRequest('POST', '/api/admin/logout', null, $secondHeaders)['status'] === 204
+        && apiRequest('GET', $root, null, $secondHeaders)['status'] === 401
+        && apiRequest('GET', $root, null, $headers)['status'] === 200,
+        'Выход отзывает только сеанс текущей вкладки');
     echo "Проверка завершена. Исходные записи не редактировались.\n";
 } catch (Throwable $error) {
     $failed = true;
@@ -195,9 +268,17 @@ try {
         ? $error->getMessage() : 'Внутренняя ошибка сценария; проверьте установку и готовность сервера.';
     fwrite(STDERR, $message . "\n");
 } finally {
+    if (is_resource($large)) {
+        fclose($large);
+    }
     foreach ($created as $id) {
         try {
-            $response = apiRequest('DELETE', '/api/admin/fonts/' . $id, null, $headers);
+            $detail = apiRequest('GET', '/api/admin/fonts/' . $id, null, $headers);
+            if ($detail['status'] === 404) {
+                continue;
+            }
+            $response = apiRequest('DELETE', '/api/admin/fonts/' . $id, null,
+                [...$headers, 'If-Match: ' . ($detail['headers']['etag'] ?? '')]);
             if (!in_array($response['status'], [204, 404], true)) {
                 throw new RuntimeException();
             }

@@ -1,0 +1,106 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGUSER: postgres
+      PGPASSWORD: local-ci-only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # 2.36.0
+        with:
+          php-version: '8.4'
+          extensions: pdo_pgsql, mbstring, fileinfo, iconv, zip, curl
+          tools: composer:v2
+          coverage: none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: admin-ui/.nvmrc
+      - name: Install locked dependencies
+        run: |
+          composer validate --no-check-publish
+          composer install --no-interaction --no-scripts --no-plugins --prefer-dist
+          npm --prefix admin-ui ci --ignore-scripts --no-audit
+      - name: Unit tests and build
+        run: |
+          git ls-files -z '*.php' | xargs -0 -n1 php -l
+          composer test
+          php tests/font-download.php
+          node --test tests/public-preview.mjs
+          npm --prefix admin-ui test
+          npm --prefix admin-ui run build
+      - name: Run existing HTTP entry-point tests
+        env:
+          PGPORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          php scripts/setup.php
+          php scripts/import-fonts.php
+          # A PTY exercises the normal setup and login prompts with a disposable CI account.
+          printf '%s\n' gallery-ci ephemeral-gallery-ci-password ephemeral-gallery-ci-password |
+            timeout 30s script -q -e -c 'php scripts/setup-admin.php' /dev/null
+          FONT_GALLERY_TEST_PG_DSN="pgsql:host=$PGHOST;port=$PGPORT;dbname=font_gallery" php tests/login-throttle.php
+          FONT_GALLERY_TEST_PG_DSN="pgsql:host=$PGHOST;port=$PGPORT;dbname=font_gallery" php tests/font-snapshot.php
+          unset PGPASSWORD
+          FONT_GALLERY_SITE_URL=http://127.0.0.1:8000 PHP_CLI_SERVER_WORKERS=4 php -d upload_max_filesize=20M -d post_max_size=128M \
+            -d max_file_uploads=108 -d memory_limit=256M -d enable_post_data_reading=0 -S 127.0.0.1:8000 -t . router.php > /tmp/gallery-http.log 2>&1 &
+          trap 'kill "$!" 2>/dev/null || true' EXIT
+          curl --retry 20 --retry-connrefused --retry-delay 1 --max-time 10 --fail --silent http://127.0.0.1:8000/ > /dev/null
+          FONT_GALLERY_TEST_HOST_GUARD=1 php tests/web-entry.php
+          php tests/integration.php
+          FONT_GALLERY_TEST_COMPARISON=1 php tests/comparison.php
+          printf '%s\n' gallery-ci ephemeral-gallery-ci-password |
+            timeout 120s script -q -e -c 'php tests/admin-api.php --large-uploads' /dev/null
+      - name: Print local server diagnostics on failure
+        if: failure()
+        run: test ! -f /tmp/gallery-http.log || tail -n 100 /tmp/gallery-http.log
+
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@44454db4f0199b8b9685a5d763dc37cbf79108e1 # 2.36.0
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: admin-ui/.nvmrc
+      - name: Audit locked dependencies
+        run: |
+          failed=0
+          composer audit --locked --no-interaction || failed=1
+          npm --prefix admin-ui audit --audit-level=high || failed=1
+          exit "$failed"

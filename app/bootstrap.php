@@ -17,4 +17,5 @@ require BASE_DIR . '/app/http.php';
 require BASE_DIR . '/app/font-service.php';
 require BASE_DIR . '/app/font-download.php';
 require BASE_DIR . '/app/view.php';
+require BASE_DIR . '/app/comparison.php';
 require BASE_DIR . '/app/controllers.php';

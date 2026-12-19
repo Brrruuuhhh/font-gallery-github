@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { authenticate } from '@/services/auth-service'
+import { authenticate, revokeSession } from '@/services/auth-service'
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref('')
@@ -8,6 +8,8 @@ export const useAuthStore = defineStore('auth', () => {
   const expiresAt = ref(0)
   const loading = ref(false)
   const error = ref('')
+  const signingOut = ref(false)
+  const signOutError = ref('')
   const authenticated = computed(() => Boolean(token.value) && expiresAt.value > Date.now() / 1000)
   let expiryTimer
   let attempt = 0
@@ -20,6 +22,24 @@ export const useAuthStore = defineStore('auth', () => {
     expiresAt.value = 0
     loading.value = false
     error.value = message
+    signingOut.value = false
+    signOutError.value = ''
+  }
+
+  async function signOut() {
+    if (signingOut.value || !token.value) return
+    const current = attempt
+    signingOut.value = true
+    signOutError.value = ''
+    try {
+      await revokeSession()
+      if (current === attempt) logout()
+    } catch (cause) {
+      if (current === attempt)
+        signOutError.value = 'Не удалось завершить сеанс на сервере. Повторите выход.'
+    } finally {
+      if (current === attempt) signingOut.value = false
+    }
   }
 
   async function login(loginName, password) {
@@ -54,5 +74,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { token, user, expiresAt, loading, error, authenticated, login, logout }
+  return { token, user, expiresAt, loading, error, authenticated, login, logout, signOut, signingOut, signOutError }
 })

@@ -77,6 +77,14 @@ try {
     if (!adminDatabase()->query('SELECT 1 FROM admin_accounts WHERE active AND role = \'admin\' LIMIT 1')->fetchColumn()) {
         throw new RuntimeException('Не найдена активная учётная запись администратора. Выполните php scripts/setup-admin.php.');
     }
+    if (!database()->query("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'fonts'::regclass
+        AND attname = 'revision' AND NOT attisdropped)")->fetchColumn()) {
+        throw new RuntimeException('Обновите схему каталога: php scripts/setup.php.');
+    }
+    if (!adminDatabase()->query("SELECT to_regclass('admin_login_buckets') IS NOT NULL
+        AND to_regclass('admin_sessions') IS NOT NULL")->fetchColumn()) {
+        throw new RuntimeException('Обновите схему защиты входа: php scripts/setup-admin.php.');
+    }
     echo "PHP, Node.js, зависимости и подключение к PostgreSQL проверены.\n";
     if ($arguments === ['--check']) {
         exit(0);
@@ -104,7 +112,7 @@ try {
     echo "Остановка сервера: Ctrl+C в этом терминале.\n\n";
     exit(runStartCommand([
         PHP_BINARY, '-d', 'upload_max_filesize=20M', '-d', 'post_max_size=128M',
-        '-d', 'max_file_uploads=108', '-d', 'memory_limit=512M',
+        '-d', 'max_file_uploads=108', '-d', 'memory_limit=512M', '-d', 'enable_post_data_reading=0',
         '-S', '127.0.0.1:8000', '-t', $root, $root . '/router.php',
     ], $root));
 } catch (Throwable $error) {

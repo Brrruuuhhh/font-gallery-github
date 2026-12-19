@@ -31,32 +31,60 @@ function getPageDescription(string $title): string
     return $descriptions[str_replace(' - ' . SITE_NAME, '', $title)] ?? SITE_DESCRIPTION;
 }
 
-function getSchemaJson(string $title, string $description): string
+function getSchemaJson(string $title, string $description, string $canonical, array $breadcrumbs, array $seo): string
 {
-    return json_encode([
-        '@context' => 'https://schema.org',
-        '@type' => str_contains($title, 'Каталог') ? 'CollectionPage' : 'WebSite',
-        'name' => SITE_NAME, 'description' => $description, 'url' => getCanonicalUrl(),
-        'potentialAction' => [
-            '@type' => 'SearchAction', 'target' => siteOrigin() . '/catalog?q={search_term_string}',
-            'query-input' => 'required name=search_term_string',
-        ],
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR);
+    $website = ['@type' => 'WebSite', '@id' => siteOrigin() . '/#website', 'name' => SITE_NAME, 'url' => siteOrigin() . '/'];
+    $page = [
+        '@context' => 'https://schema.org', '@type' => $seo['type'] ?? 'WebPage',
+        'name' => $title, 'description' => $description, 'url' => $canonical, 'inLanguage' => 'ru',
+        'isPartOf' => ($seo['home'] ?? false) ? $website : ['@id' => $website['@id']],
+    ];
+    if ($breadcrumbs) {
+        $items = [];
+        foreach ($breadcrumbs as $position => $crumb) {
+            $items[] = ['@type' => 'ListItem', 'position' => $position + 1,
+                'name' => $crumb['label'], 'item' => isset($crumb['url']) ? siteOrigin() . $crumb['url'] : $canonical];
+        }
+        $page['breadcrumb'] = ['@type' => 'BreadcrumbList', 'itemListElement' => $items];
+    }
+    if (isset($seo['mainEntity'])) {
+        $page['mainEntity'] = $seo['mainEntity'];
+    }
+    return json_encode($page, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG
+        | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR);
 }
 
-function renderHeader(string $title, array $fontIds = []): string
+function renderHeader(string $title, array $fontIds = [], array $breadcrumbs = [], array $seo = []): string
 {
-    $description = getPageDescription($title);
+    $description = $seo['description'] ?? getPageDescription($title);
+    $canonical = siteOrigin() . ($seo['canonicalPath'] ?? getRequestPath());
+    $noindex = ($seo['noindex'] ?? false) || (int) http_response_code() >= 400;
+    $canonicalLink = !$noindex || isset($seo['canonicalPath'])
+        ? '<link rel="canonical" href="' . escapeHtml($canonical) . '">' : '';
+    $schema = $noindex ? '' : '<script type="application/ld+json">' . "\n"
+        . getSchemaJson($title, $description, $canonical, $breadcrumbs, $seo) . "\n" . '</script>';
     return renderPartial('header', [
         '{PAGE_TITLE}' => escapeHtml($title), '{PAGE_DESCRIPTION}' => escapeHtml($description),
-        '{CANONICAL_URL}' => escapeHtml(getCanonicalUrl()), '{OG_TITLE}' => escapeHtml($title),
-        '{OG_DESCRIPTION}' => escapeHtml($description), '{OG_URL}' => escapeHtml(getCanonicalUrl()),
+        '{CANONICAL_LINK}' => $canonicalLink, '{ROBOTS_META}' => $noindex ? '<meta name="robots" content="noindex,follow">' : '',
+        '{OG_TITLE}' => escapeHtml($title), '{OG_DESCRIPTION}' => escapeHtml($description), '{OG_URL}' => escapeHtml($canonical),
         '{OG_IMAGE}' => escapeHtml(siteOrigin() . '/static/icons/og-preview.svg'),
-        '{STYLESHEET_URL}' => escapeHtml(assetUrl('/static/styles.css')),
-        '{SCHEMA_JSON}' => getSchemaJson($title, $description),
+        '{STYLESHEET_URL}' => escapeHtml(assetUrl('/static/styles.css')), '{SCHEMA}' => $schema,
         '{FONT_STYLESHEET}' => $fontIds ? '<link id="font-stylesheet" rel="stylesheet" href="/fonts.css?ids='
             . escapeHtml(implode(',', $fontIds)) . '">' : '',
     ]);
+}
+
+function fontPagePath(array $font): string
+{
+    return '/fonts/' . rawurlencode($font['slug']);
+}
+
+function fontItemList(array $fonts, int $offset = 0): array
+{
+    return ['@type' => 'ItemList', 'itemListElement' => array_map(static fn ($font, $index) => [
+        '@type' => 'ListItem', 'position' => $offset + $index + 1, 'name' => $font['name'],
+        'url' => siteOrigin() . fontPagePath($font),
+    ], $fonts, array_keys($fonts))];
 }
 
 function assetUrl(string $path): string
@@ -91,10 +119,10 @@ function renderBreadcrumbs(array $items = []): string
     return renderPartial('breadcrumbs', ['{BREADCRUMBS_CONTENT}' => $html]);
 }
 
-function renderPage(string $template, string $title, array $placeholders = [], array $breadcrumbs = [], array $fontIds = [], array $scripts = []): string
+function renderPage(string $template, string $title, array $placeholders = [], array $breadcrumbs = [], array $fontIds = [], array $scripts = [], array $seo = []): string
 {
     return renderTemplate(file_get_contents(PAGES_DIR . '/' . $template . '.php'), array_merge([
-        '{HEADER}' => renderHeader($title, $fontIds), '{FOOTER}' => renderFooter($scripts),
+        '{HEADER}' => renderHeader($title, $fontIds, $breadcrumbs, $seo), '{FOOTER}' => renderFooter($scripts),
         '{BREADCRUMBS}' => renderBreadcrumbs($breadcrumbs),
     ], $placeholders));
 }
@@ -178,7 +206,7 @@ function generateFontFileLinks(array $files): string
     return $html;
 }
 
-function generateFontCards(array $fonts): string
+function generateFontCards(array $fonts, bool $detail = false): string
 {
     $html = '';
     foreach ($fonts as $font) {
@@ -186,8 +214,11 @@ function generateFontCards(array $fonts): string
         foreach ($font['tags'] as $tag) {
             $tags .= '<span class="tag">' . escapeHtml($tag) . '</span>';
         }
+        $name = escapeHtml($font['name']);
         $html .= renderPartial('font-card', [
-            '{FONT_ID}' => escapeHtml($font['id']), '{FONT_NAME}' => escapeHtml($font['name']),
+            '{FONT_ID}' => escapeHtml($font['id']), '{FONT_NAME}' => $name,
+            '{CARD_TITLE}' => $detail ? 'Предпросмотр: ' . $name
+                : '<a href="' . escapeHtml(fontPagePath($font)) . '">' . $name . '</a>',
             '{AUTHOR}' => escapeHtml($font['author']), '{FAMILY_DISPLAY}' => escapeHtml(getFamilyDisplay($font['family'])),
             '{LICENSE}' => escapeHtml($font['license']), '{TAGS_DISPLAY}' => $tags,
             '{PREVIEW_TEXT}' => escapeHtml($font['previewText']), '{CSS_CODE}' => escapeHtml(getFontCssCode($font)),
@@ -206,8 +237,13 @@ function generateFontCards(array $fonts): string
 function catalogPageUrl(array $criteria, int $page): string
 {
     $values = array_filter($criteria, static fn ($value) => $value !== '' && $value !== []);
-    $values['page_num'] = $page;
-    return '/catalog?' . http_build_query($values);
+    if (($values['sort'] ?? null) === 'dateAdded-desc') {
+        unset($values['sort']);
+    }
+    if ($page > 1) {
+        $values['page_num'] = $page;
+    }
+    return '/catalog' . ($values ? '?' . http_build_query($values) : '');
 }
 
 function renderPagination(array $criteria, int $page, int $totalPages): string
@@ -246,9 +282,8 @@ function generateSitemapLinks(array $fonts): string
 {
     $html = '';
     foreach ($fonts as $font) {
-        $id = escapeHtml($font['id']);
         $name = escapeHtml($font['name']);
-        $html .= '<li><a href="/catalog?font_id=' . $id . '#font-' . $id . '" title="' . $name . '">→ ' . $name . '</a></li>';
+        $html .= '<li><a href="' . escapeHtml(fontPagePath($font)) . '" title="' . $name . '">→ ' . $name . '</a></li>';
     }
     return $html;
 }

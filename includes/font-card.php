@@ -2,7 +2,7 @@
 <article class="font-card" id="font-{FONT_ID}" data-font-id="{FONT_ID}" data-cyrillic="{CYRILLIC_SUPPORTED}">
     <div class="font-card-header">
         <div>
-            <h2 class="font-card-title">{FONT_NAME}</h2>
+            <h3 class="font-card-title">{CARD_TITLE}</h3>
             <p class="font-card-meta">Автор: {AUTHOR}</p>
         </div>
         <!-- ФТ-3: добавление шрифта в сравнение. Идентификатор сохраняется в хранилище текущей вкладки браузера. -->

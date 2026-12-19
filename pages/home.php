@@ -3,9 +3,9 @@
 <!-- Шаблон главной страницы с кратким описанием возможностей проекта. -->
 <main class="page-content">
     <!-- Главный экран -->
-    <div class="hero">
+    <section class="hero" aria-labelledby="home-title">
         <div class="container">
-            <h1 class="hero-title">Галерея Шрифтов</h1>
+            <h1 class="hero-title" id="home-title">Галерея Шрифтов</h1>
             <p class="hero-subtitle">
                 Найдите идеальный шрифт для вашего проекта. Предпросмотр, сравнение и скачивание шрифтов в один клик.
             </p>
@@ -24,18 +24,19 @@
                 </a>
             </div>
         </div>
-    </div>
+    </section>
 
     <!-- НФТ-14/15: у изображений SVG задан текстовый заменитель alt; JavaScript подставляет placeholder.svg при ошибке загрузки. -->
     <!-- Блок также показывает основные функции: поиск, сравнение, готовый CSS. -->
     <!-- Возможности -->
     <div class="container page-padding">
-        <div class="features">
+        <section class="features" aria-labelledby="home-features">
+            <h2 class="visually-hidden" id="home-features">Возможности галереи</h2>
             <div class="feature-card">
                 <div class="feature-icon">
                     <img src="/static/icons/search.svg" alt="Умный поиск" data-fallback="/static/icons/placeholder.svg">
                 </div>
-                <h2 class="feature-title">Умный поиск</h2>
+                <h3 class="feature-title">Умный поиск</h3>
                 <p>
                     Фильтруйте шрифты по семейству, тегам, лицензии и автору. Быстрый поиск по названию.
                 </p>
@@ -45,7 +46,7 @@
                 <div class="feature-icon">
                     <img src="/static/icons/scale.svg" alt="Сравнение шрифтов" data-fallback="/static/icons/placeholder.svg">
                 </div>
-                <h2 class="feature-title">Сравнение</h2>
+                <h3 class="feature-title">Сравнение</h3>
                 <p>
                     Сравнивайте до 5 шрифтов одновременно с синхронизированным текстом предпросмотра.
                 </p>
@@ -55,14 +56,15 @@
                 <div class="feature-icon">
                     <img src="/static/icons/css.svg" alt="Готовый CSS-код" data-fallback="/static/icons/placeholder.svg">
                 </div>
-                <h2 class="feature-title">Готовый CSS</h2>
+                <h3 class="feature-title">Готовый CSS</h3>
                 <p>
                     Генерация @font-face кода для быстрой интеграции в ваш проект.
                 </p>
             </div>
-        </div>
+        </section>
         <!-- Статистика -->
-        <div class="stats">
+        <section class="stats" aria-labelledby="home-stats">
+            <h2 class="visually-hidden" id="home-stats">Статистика каталога</h2>
             <div class="stats-grid">
                 <div class="stat">
                     <div class="stat-value">{TOTAL_FONTS}</div>
@@ -77,7 +79,7 @@
                     <div class="stat-label">Бесплатно</div>
                 </div>
             </div>
-        </div>
+        </section>
     </div>
 </main>
 

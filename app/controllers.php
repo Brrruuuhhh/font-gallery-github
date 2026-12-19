@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+const CATALOG_PAGE_SIZE = 10;
+
 function pageBreadcrumbs(string $label): array
 {
     return [['label' => 'Главная', 'url' => '/'], ['label' => $label]];
@@ -11,20 +13,20 @@ function renderHome(): string
     $statistics = catalogStatistics();
     return renderPage('home', SITE_NAME, [
         '{TOTAL_FONTS}' => $statistics['fonts'], '{TOTAL_FAMILIES}' => $statistics['families'],
-    ]);
+    ], seo: ['home' => true, 'canonicalPath' => '/']);
 }
 
 function renderCatalog(): string
 {
     $criteria = catalogCriteria();
     $total = countFonts($criteria);
-    $totalPages = max(1, (int) ceil($total / 10));
+    $totalPages = max(1, (int) ceil($total / CATALOG_PAGE_SIZE));
     $page = requestPositiveInt('page_num');
     if (isset($_GET['font_id'])) {
-        $page = fontPageForId(requestPositiveInt('font_id'), $criteria, 10);
+        $page = fontPageForId(requestPositiveInt('font_id'), $criteria, CATALOG_PAGE_SIZE);
     }
     $page = min($page, $totalPages);
-    $fonts = findFonts($criteria, 10, ($page - 1) * 10);
+    $fonts = findFonts($criteria, CATALOG_PAGE_SIZE, ($page - 1) * CATALOG_PAGE_SIZE);
     $placeholders = [
         '{SIDEBAR_FILTERS}' => renderSidebar($criteria, findAllTags()),
         '{FONTS_CARDS}' => generateFontCards($fonts), '{FONTS_COUNT}' => $total,
@@ -34,33 +36,65 @@ function renderCatalog(): string
     foreach (array_keys(FONT_SORTS) as $sort) {
         $placeholders['{SORT_' . strtoupper(str_replace('-', '_', $sort)) . '}'] = $criteria['sort'] === $sort ? ' selected' : '';
     }
+    $ordinaryPage = $criteria['q'] === '' && !$criteria['family'] && !$criteria['license'] && !$criteria['tags']
+        && $criteria['sort'] === 'dateAdded-desc' && !isset($_GET['font_id']);
+    $seo = ['type' => 'CollectionPage', 'noindex' => !$ordinaryPage,
+        'mainEntity' => fontItemList($fonts, ($page - 1) * CATALOG_PAGE_SIZE)];
+    if ($ordinaryPage) {
+        $seo['canonicalPath'] = catalogPageUrl([], $page);
+    }
     return renderPage('catalog', 'Каталог шрифтов - ' . SITE_NAME, $placeholders, pageBreadcrumbs('Каталог'),
-        array_column($fonts, 'id'), ['/static/catalog.js', '/static/font-card.js', '/static/comparison.js']);
+        array_column($fonts, 'id'), ['/static/catalog.js', '/static/font-card.js', '/static/comparison.js'], $seo);
 }
 
-function renderComparison(): string
+function renderFontPage(array $font): string
 {
-    $fonts = findFonts();
-    $data = [];
-    foreach ($fonts as $font) {
-        $data[$font['id']] = fontClientData($font);
+    $name = $font['name'];
+    $path = fontPagePath($font);
+    $formats = array_values(array_unique(array_map('strtoupper', array_column($font['files'], 'format'))));
+    $description = $name . ': ' . $font['author'] . '. Лицензия ' . $font['license'] . '. '
+        . ($font['supportsCyrillic'] ? 'Есть поддержка кириллицы. ' : 'Без поддержки кириллицы. ')
+        . ($formats ? 'Файлы ' . implode(', ', $formats) . '.' : 'Сведения о шрифте.');
+    $description = mb_strimwidth($description, 0, 180, '…');
+    $source = $font['sourceUrl'];
+    $sourceParts = filter_var($source, FILTER_VALIDATE_URL) ? parse_url($source) : false;
+    $safeSource = $sourceParts && isset($sourceParts['host']) && in_array($sourceParts['scheme'] ?? '', ['https', 'http'], true)
+        && !isset($sourceParts['user']) && !isset($sourceParts['pass']);
+    $sourceLink = $safeSource
+        ? '<a href="' . escapeHtml($source) . '" rel="noopener noreferrer">Оригинальный источник</a>'
+        : 'Не указан';
+    $styles = ['normal' => 'обычное', 'italic' => 'курсив', 'oblique' => 'наклонное'];
+    $files = '';
+    foreach ($font['files'] as $file) {
+        $files .= '<li>' . escapeHtml(strtoupper($file['format']) . ' · ' . $file['weight'] . ' · ' . $styles[$file['style']]) . '</li>';
     }
-    return renderPage('comparison', 'Сравнение шрифтов - ' . SITE_NAME, [
-        '{FONTS_DATA}' => json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
-            | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR),
-    ], pageBreadcrumbs('Сравнение'), array_column($fonts, 'id'), ['/static/comparison.js']);
+    $breadcrumbs = [['label' => 'Главная', 'url' => '/'], ['label' => 'Каталог', 'url' => '/catalog'], ['label' => $name]];
+    return renderPage('font', $name . ' — шрифт | ' . SITE_NAME, [
+        '{FONT_HEADING}' => escapeHtml('Шрифт ' . $name), '{AUTHOR}' => escapeHtml($font['author']), '{SOURCE}' => $sourceLink,
+        '{FAMILY}' => escapeHtml(getFamilyDisplay($font['family'])), '{LICENSE}' => escapeHtml($font['license']),
+        '{LICENSE_HREF}' => '/font-licenses/' . $font['id'],
+        '{CYRILLIC}' => $font['supportsCyrillic'] ? 'Поддерживается' : 'Не поддерживается',
+        '{FILES_LIST}' => $files === '' ? '<p>Файлы не опубликованы.</p>' : '<ul>' . $files . '</ul>',
+        '{PREVIEW}' => $files === '' ? '' : '<section aria-labelledby="font-preview-heading"><h2 id="font-preview-heading">Предпросмотр и скачивание</h2>'
+            . generateFontCards([$font], true) . '</section>',
+    ], $breadcrumbs, $files === '' ? [] : [$font['id']], ['/static/font-card.js', '/static/comparison.js'], [
+        'canonicalPath' => $path, 'description' => $description,
+        'mainEntity' => ['@type' => 'CreativeWork', 'name' => $name, 'url' => siteOrigin() . $path,
+            'creditText' => $font['author'], 'license' => siteOrigin() . '/font-licenses/' . $font['id']],
+    ]);
 }
 
 function renderAbout(): string
 {
-    return renderPage('about', 'О сайте - ' . SITE_NAME, [], pageBreadcrumbs('О сайте'));
+    return renderPage('about', 'О сайте - ' . SITE_NAME, [], pageBreadcrumbs('О сайте'), seo: ['type' => 'AboutPage']);
 }
 
 function renderSitemap(): string
 {
+    $fonts = listPublicFontPages();
     return renderPage('sitemap', 'Карта сайта - ' . SITE_NAME, [
-        '{FONT_LINKS}' => generateSitemapLinks(findFonts()),
-    ], pageBreadcrumbs('Карта сайта'));
+        '{FONT_LINKS}' => generateSitemapLinks($fonts),
+    ], pageBreadcrumbs('Карта сайта'), seo: ['type' => 'CollectionPage', 'mainEntity' => fontItemList($fonts)]);
 }
 
 function renderError(int $status, string $message = ''): string
@@ -79,11 +113,18 @@ function renderError(int $status, string $message = ''): string
 
 function renderSitemapXml(): string
 {
-    $modified = gmdate('Y-m-d', getLastModifiedTimestamp());
-    $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
-    foreach (['/' => '1.0', '/catalog' => '0.9', '/comparison' => '0.7', '/about' => '0.6', '/sitemap' => '0.5'] as $path => $priority) {
-        $xml .= '<url><loc>' . escapeHtml(siteOrigin() . $path) . '</loc><lastmod>' . $modified
-            . '</lastmod><priority>' . $priority . '</priority></url>' . "\n";
+    $pageCount = max(1, (int) ceil(countFonts() / CATALOG_PAGE_SIZE));
+    $paths = ['/', '/catalog', '/comparison', '/about', '/sitemap'];
+    for ($page = 2; $page <= $pageCount; $page++) {
+        $paths[] = catalogPageUrl([], $page);
+    }
+    $xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+    foreach ($paths as $path) {
+        $xml .= '<url><loc>' . escapeHtml(siteOrigin() . $path) . "</loc></url>\n";
+    }
+    foreach (listPublicFontPages() as $font) {
+        $xml .= '<url><loc>' . escapeHtml(siteOrigin() . fontPagePath($font)) . '</loc>'
+            . '<lastmod>' . escapeHtml($font['modified']) . "</lastmod></url>\n";
     }
     return $xml . '</urlset>';
 }
@@ -100,6 +141,22 @@ function dispatchRequest(): void
         throw new HttpException(405, 'Этот маршрут принимает только GET и HEAD.');
     }
     $path = getRequestPath();
+    if ($path === '/fonts') {
+        header('Location: /catalog', true, 301);
+        return;
+    }
+    if (preg_match('~^/fonts/([a-z0-9][a-z0-9-]{0,99})$~D', $path, $match)) {
+        $font = findPublicFontBySlug($match[1]);
+        if ($font === null) {
+            throw new HttpException(404, 'Шрифт не найден.');
+        }
+        sendResponse(renderFontPage($font), allowModifiedSince: false);
+        return;
+    }
+    if ($path === '/comparison/fonts') {
+        serveComparisonFonts();
+        return;
+    }
     if (preg_match('~^/font-downloads/([1-9][0-9]{0,8})$~D', $path, $match)) {
         serveFontArchive((int) $match[1]);
         return;
@@ -150,5 +207,6 @@ function dispatchRequest(): void
     if (!isset($routes[$path])) {
         throw new HttpException(404, 'Страница не найдена.');
     }
-    sendResponse($routes[$path]());
+    // Счётчик и сортировка по скачиваниям меняют HTML, но не дату правки контента.
+    sendResponse($routes[$path](), allowModifiedSince: $path !== '/catalog');
 }

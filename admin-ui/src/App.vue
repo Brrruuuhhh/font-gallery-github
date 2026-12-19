@@ -35,7 +35,9 @@ watch(
       <nav v-if="auth.authenticated" class="header-nav" aria-label="Основная навигация">
         <RouterLink class="nav-active" to="/fonts" title="К списку шрифтов">Шрифты</RouterLink>
         <span>{{ auth.user?.login }}</span>
-        <button class="btn-text" type="button" @click="auth.logout()">Выйти</button>
+        <button class="btn-text" type="button" :disabled="auth.signingOut" @click="auth.signOut()">
+          {{ auth.signingOut ? 'Выход…' : 'Выйти' }}
+        </button>
       </nav>
     </div>
   </header>
@@ -48,6 +50,7 @@ watch(
         ><span aria-current="page">{{ currentTitle }}</span></template
       ><span v-else aria-current="page">Шрифты</span>
     </nav>
+    <p v-if="auth.signOutError" class="form-status error-summary" role="alert">{{ auth.signOutError }}</p>
     <div v-if="auth.authenticated && store.notice" class="form-status" role="status">
       {{ store.notice }}
       <button

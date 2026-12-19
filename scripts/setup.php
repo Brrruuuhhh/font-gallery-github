@@ -53,7 +53,8 @@ try {
     $connection->exec('GRANT CONNECT ON DATABASE font_gallery TO font_gallery_app');
     $connection->exec('GRANT USAGE ON SCHEMA public TO font_gallery_app');
     $connection->exec('GRANT SELECT ON fonts, tags, font_tags, font_faces, font_files TO font_gallery_app');
-    $connection->exec('GRANT UPDATE (downloads, updated_at) ON fonts TO font_gallery_app');
+    $connection->exec('REVOKE UPDATE (updated_at) ON fonts FROM font_gallery_app');
+    $connection->exec('GRANT UPDATE (downloads) ON fonts TO font_gallery_app');
     $connection->commit();
     echo "Database font_gallery is ready. Private configuration created; credentials are not printed.\n";
     echo "Next: php scripts/import-fonts.php\n";

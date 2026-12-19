@@ -19,6 +19,8 @@
             </button>
         </div>
 
+        <p id="comparison-status" class="text-sm" role="status" aria-live="polite"></p>
+
         <!-- ФТ-3: состояние, когда пользователь еще не выбрал шрифты в каталоге. -->
         <div class="empty-state" id="empty-state">
             <div class="empty-icon" aria-hidden="true">
@@ -26,7 +28,7 @@
             </div>
             <h2 class="not-found-title">Нет шрифтов для сравнения</h2>
             <p>
-                Выберите до 5 шрифтов в каталоге для сравнения
+                Найдите шрифты через поиск каталога и добавьте до пяти для сравнения.
             </p>
             <a href="/catalog" class="btn btn-primary" title="Перейти в каталог шрифтов">Перейти в каталог</a>
         </div>
@@ -64,6 +66,6 @@
     </div>
 </main>
 
-<script type="application/json" id="fonts-data">{FONTS_DATA}</script>
+<script type="application/json" id="comparison-data">{COMPARISON_DATA}</script>
 
 {FOOTER}

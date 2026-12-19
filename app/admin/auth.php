@@ -20,14 +20,14 @@ function adminJwtSettings(?array $config = null): array
     $config ??= adminConfig();
     if (!is_string($config['jwt_secret'] ?? null) || strlen($config['jwt_secret']) < 32
         || !is_string($config['issuer'] ?? null) || !is_string($config['audience'] ?? null)
-        || !is_int($config['token_ttl'] ?? null) || $config['token_ttl'] < 60 || $config['token_ttl'] > 7200) {
+        || !is_int($config['token_ttl'] ?? null) || $config['token_ttl'] < 60 || $config['token_ttl'] > 900) {
         throw new RuntimeException('JWT settings are missing or invalid.');
     }
     adminJwtLibrary();
     return $config;
 }
 
-function adminIssueToken(array $account, ?array $config = null): array
+function adminIssueToken(array $account, ?array $config = null, ?string $sessionId = null): array
 {
     $config = adminJwtSettings($config);
     $now = time();
@@ -35,6 +35,7 @@ function adminIssueToken(array $account, ?array $config = null): array
     $token = JWT::encode([
         'iss' => $config['issuer'], 'aud' => $config['audience'],
         'sub' => (string) $account['id'], 'role' => $account['role'],
+        'jti' => $sessionId ?? bin2hex(random_bytes(16)),
         'iat' => $now, 'exp' => $expires,
     ], $config['jwt_secret'], 'HS256');
     return [
@@ -53,6 +54,7 @@ function adminVerifyToken(string $token, ?array $config = null): array
     }
     if (($claims['iss'] ?? null) !== $config['issuer'] || ($claims['aud'] ?? null) !== $config['audience']
         || !is_string($claims['sub'] ?? null) || !preg_match('/^[1-9][0-9]{0,14}$/D', $claims['sub'])
+        || !is_string($claims['jti'] ?? null) || !preg_match('/^[a-f0-9]{32}$/D', $claims['jti'])
         || !is_int($claims['iat'] ?? null) || !is_int($claims['exp'] ?? null)
         || $claims['iat'] > time() || $claims['exp'] <= time()
         || $claims['exp'] <= $claims['iat'] || $claims['exp'] - $claims['iat'] > $config['token_ttl']) {
@@ -78,8 +80,10 @@ function adminAuthenticate(): array
         throw new ApiException(401, 'AUTHENTICATION_REQUIRED', 'Войдите в административную панель.');
     }
     $claims = adminVerifyToken($match[1]);
-    $statement = adminDatabase()->prepare('SELECT id, login, role FROM admin_accounts WHERE id = :id AND active');
-    $statement->execute(['id' => $claims['sub']]);
+    $statement = adminDatabase()->prepare('SELECT a.id, a.login, a.role, s.id AS session_id FROM admin_accounts a '
+        . 'JOIN admin_sessions s ON s.account_id = a.id WHERE a.id = :id AND a.active '
+        . 'AND s.id = :session AND s.expires_at > EXTRACT(EPOCH FROM clock_timestamp())');
+    $statement->execute(['id' => $claims['sub'], 'session' => $claims['jti']]);
     $account = $statement->fetch();
     if (!$account) {
         throw new ApiException(401, 'INVALID_TOKEN', 'Войдите в административную панель повторно.');
@@ -113,5 +117,40 @@ function adminLogin(array $payload): array
     if (!$account || !$verified || !$account['active']) {
         throw new ApiException(401, 'INVALID_CREDENTIALS', 'Неверный логин или пароль.');
     }
-    return adminIssueToken($account);
+    return adminCreateSession($account);
+}
+
+function adminCreateSession(array $account): array
+{
+    $sessionId = bin2hex(random_bytes(16));
+    $token = adminIssueToken($account, sessionId: $sessionId);
+    $connection = adminDatabase();
+    $connection->beginTransaction();
+    try {
+        // Serialize session allocation and password reset, but never hold a DB lock during password verification.
+        adminQuery($connection, 'SELECT pg_advisory_xact_lock(7341682, CAST(? AS integer))', [$account['id']]);
+        if (!adminQuery($connection, 'SELECT 1 FROM admin_accounts WHERE id = ? AND active AND password_hash = ?',
+            [$account['id'], $account['password_hash']])->fetchColumn()) {
+            throw new ApiException(401, 'INVALID_CREDENTIALS', 'Неверный логин или пароль.');
+        }
+        adminQuery($connection, 'DELETE FROM admin_sessions WHERE account_id = ? AND '
+            . '(expires_at <= EXTRACT(EPOCH FROM clock_timestamp()) OR id IN '
+            . '(SELECT id FROM admin_sessions WHERE account_id = ? ORDER BY created_at DESC, id DESC OFFSET 15))',
+            [$account['id'], $account['id']]);
+        adminQuery($connection, 'INSERT INTO admin_sessions (id, account_id, expires_at) VALUES (?, ?, ?)',
+            [$sessionId, $account['id'], $token['expiresAt']]);
+        $connection->commit();
+        return $token;
+    } catch (Throwable $error) {
+        if ($connection->inTransaction()) {
+            $connection->rollBack();
+        }
+        throw $error;
+    }
+}
+
+function adminRevokeSession(array $account): void
+{
+    adminQuery(adminDatabase(), 'DELETE FROM admin_sessions WHERE account_id = ? AND id = ?',
+        [$account['id'], $account['session_id']]);
 }
