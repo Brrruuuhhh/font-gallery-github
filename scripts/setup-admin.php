@@ -42,6 +42,7 @@ try {
     $connection->exec('GRANT SELECT, INSERT, UPDATE, DELETE ON fonts, font_tags, font_faces, font_files TO font_gallery_admin');
     $connection->exec('GRANT SELECT, INSERT ON tags TO font_gallery_admin');
     $connection->exec('GRANT SELECT ON admin_accounts TO font_gallery_admin');
+    $connection->exec('GRANT SELECT, UPDATE (attempts, expires_at) ON admin_login_buckets TO font_gallery_admin');
     $connection->exec('GRANT SELECT, UPDATE ON catalog_state TO font_gallery_admin');
     $connection->exec('GRANT SELECT ON catalog_state TO font_gallery_app');
     foreach (['fonts', 'tags', 'font_faces', 'font_files'] as $table) {

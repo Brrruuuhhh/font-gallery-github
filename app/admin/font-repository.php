@@ -60,6 +60,42 @@ function adminUpdateFont(int $id, array $font, PDO $connection): void
         . 'IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?::date, ?::boolean)', [...$parameters, $id, ...$parameters]);
 }
 
+/**
+ * Передаём один файл кусками через libpq. Объект существует лишь внутри транзакции:
+ * lo_get переносит его в bytea без Base64 в PHP, loUnlink удаляет до COMMIT.
+ */
+function adminStageFontBinary(PDO $connection, array $file, callable $save): mixed
+{
+    if (!$connection instanceof Pdo\Pgsql || !$connection->inTransaction()) {
+        throw new LogicException('A PostgreSQL transaction is required for font uploads.');
+    }
+    $source = fopen($file['path'], 'rb');
+    if ($source === false) {
+        throw new RuntimeException('Cannot open the uploaded font.');
+    }
+    try {
+        $object = $connection->lobCreate();
+        $target = $object === false ? false : $connection->lobOpen($object, 'w');
+        if ($target === false) {
+            throw new RuntimeException('Cannot stage the uploaded font.');
+        }
+        try {
+            if (stream_copy_to_stream($source, $target, $file['size'] + 1) !== $file['size']) {
+                throw new RuntimeException('Cannot stage the entire uploaded font.');
+            }
+        } finally {
+            fclose($target);
+        }
+        $result = $save($object);
+        if (!$connection->lobUnlink($object)) {
+            throw new RuntimeException('Cannot remove the uploaded font staging object.');
+        }
+        return $result;
+    } finally {
+        fclose($source);
+    }
+}
+
 /** Сохраняем идентификаторы. Уникальность проверяется при завершении транзакции, чтобы разрешить обмен значениями. */
 function adminPersistFaces(int $fontId, array $font, array $storedFiles, PDO $connection): void
 {
@@ -100,15 +136,17 @@ function adminPersistFaces(int $fontId, array $font, array $storedFiles, PDO $co
                     $fileId = $candidate;
                     $old = $storedFiles[$fileId];
                     if ($old['sha256'] !== $file['sha256'] || $old['file_name'] !== $file['name'] || $old['source_url'] !== $font['sourceUrl']) {
-                        adminQuery($connection, 'UPDATE font_files SET file_name = ?, mime_type = ?, size_bytes = ?, '
-                            . "sha256 = ?, source_url = ?, content = decode(?, 'base64') WHERE id = ?",
-                            [$file['name'], $file['mime'], $file['size'], $file['sha256'], $font['sourceUrl'], base64_encode($file['content']), $fileId]);
+                        adminStageFontBinary($connection, $file, static fn (string $object) =>
+                            adminQuery($connection, 'UPDATE font_files SET file_name = ?, mime_type = ?, size_bytes = ?, '
+                                . 'sha256 = ?, source_url = ?, content = lo_get(?::oid) WHERE id = ?',
+                                [$file['name'], $file['mime'], $file['size'], $file['sha256'], $font['sourceUrl'], $object, $fileId]));
                     }
                 } else {
-                    $fileId = (int) adminQuery($connection, 'INSERT INTO font_files '
-                        . '(face_id, format, file_name, mime_type, size_bytes, sha256, source_url, content) '
-                        . "VALUES (?, ?, ?, ?, ?, ?, ?, decode(?, 'base64')) RETURNING id",
-                        [$faceId, $file['format'], $file['name'], $file['mime'], $file['size'], $file['sha256'], $font['sourceUrl'], base64_encode($file['content'])])->fetchColumn();
+                    $fileId = (int) adminStageFontBinary($connection, $file, static fn (string $object) =>
+                        adminQuery($connection, 'INSERT INTO font_files '
+                            . '(face_id, format, file_name, mime_type, size_bytes, sha256, source_url, content) '
+                            . 'VALUES (?, ?, ?, ?, ?, ?, ?, lo_get(?::oid)) RETURNING id',
+                            [$faceId, $file['format'], $file['name'], $file['mime'], $file['size'], $file['sha256'], $font['sourceUrl'], $object])->fetchColumn());
                 }
             }
             $fileIds[] = $fileId;

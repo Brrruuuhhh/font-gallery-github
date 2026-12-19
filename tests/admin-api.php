@@ -60,6 +60,23 @@ function apiMultipart(string $method, string $path, array $payload, array $files
     return apiRequest($method, $path, $body, [...$headers, 'Content-Type: multipart/form-data; boundary=' . $boundary]);
 }
 
+/** libcurl передаёт крупные файлы с диска, не заполняя память всего процесса теста. */
+function apiLargeUpload(array $payload, string $path, array $headers): array
+{
+    $parts = ['data' => json_encode($payload, JSON_THROW_ON_ERROR)];
+    foreach ($payload['faces'] as $face) {
+        $parts[$face['files'][0]['upload']] = new CURLFile($path, 'font/ttf', 'large.ttf');
+    }
+    $handle = curl_init('http://127.0.0.1:8000/api/admin/fonts');
+    curl_setopt_array($handle, [CURLOPT_POSTFIELDS => $parts, CURLOPT_HTTPHEADER => $headers,
+        CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 90]);
+    $body = curl_exec($handle);
+    if ($body === false) {
+        throw new RuntimeException('Не удалось отправить пакет больших файлов на тестовый сервер.');
+    }
+    return ['status' => curl_getinfo($handle, CURLINFO_RESPONSE_CODE), 'json' => json_decode($body, true)];
+}
+
 function apiPayload(array $font): array
 {
     $payload = array_intersect_key($font, array_flip([
@@ -75,6 +92,7 @@ function apiPayload(array $font): array
 
 $created = [];
 $headers = [];
+$large = null;
 $failed = false;
 try {
     if (!is_file(BASE_DIR . '/vendor/autoload.php') || !is_file(BASE_DIR . '/.private/admin.php')) {
@@ -164,7 +182,38 @@ try {
     $response = apiMultipart('PUT', $root . '/' . $id, $update, $replacement, $headers);
     apiExpect($response['status'] === 200 && $response['json']['data'] === $updated, 'Повторная загрузка не создаёт копий файлов');
     $preview = apiRequest('GET', '/font-files/' . $fileId);
-    apiExpect($preview['status'] === 200 && hash('sha256', $preview['body']) === hash_file('sha256', $replacement['file_0']), 'Замена обновляет байты, сохраняя идентификатор файла');
+    apiExpect($preview['status'] === 200 && hash('sha256', $preview['body']) === hash_file('sha256', $replacement['file_0'])
+        && $preview['headers']['etag'] === '"' . hash('sha256', $preview['body']) . '"',
+        'Замена обновляет байты и ETag, сохраняя идентификатор файла');
+    if (in_array('--large-uploads', $argv, true)) {
+        $large = tmpfile();
+        if ($large === false) {
+            throw new RuntimeException('Не удалось создать временный файл.');
+        }
+        $bytes = 20 * 1024 * 1024;
+        $ttf = file_get_contents(BASE_DIR . '/database/fixtures/lora/lora.ttf');
+        apiExpect(fwrite($large, $ttf) === strlen($ttf) && ftruncate($large, $bytes),
+            'Создан корректный тестовый TTF на пределе 20 МиБ');
+        $largePath = stream_get_meta_data($large)['uri'];
+        $batch = $payload;
+        $batch['faces'] = [];
+        for ($index = 0; $index < 6; $index++) {
+            $batch['faces'][] = ['weight' => ($index + 1) * 100, 'style' => 'normal', 'files' => [['upload' => 'file_' . $index]]];
+        }
+        $largeResponse = apiLargeUpload($batch, $largePath, $headers);
+        $largeFont = $largeResponse['json']['data'] ?? [];
+        if (isset($largeFont['id'])) {
+            $created[] = $largeFont['id'];
+        }
+        apiExpect($largeResponse['status'] === 201 && count($largeFont['faces'] ?? []) === 6,
+            'POST: пакет из шести файлов по 20 МиБ действует в пределах 128 МиБ');
+        $largeId = $largeFont['faces'][0]['files'][0]['id'];
+        $largePreview = apiRequest('GET', '/font-files/' . $largeId);
+        apiExpect($largePreview['status'] === 200 && strlen($largePreview['body']) === $bytes
+            && hash('sha256', $largePreview['body']) === hash_file('sha256', $largePath),
+            'GET: файл размером 20 МиБ передан полностью и соответствует контрольной сумме');
+        unset($largePreview);
+    }
     $bad = apiPayload($updated);
     $bad['name'] = '';
     apiExpect(apiJson('PUT', $root . '/' . $id, $bad, $headers)['status'] === 422, 'Неверные поля: 422');
@@ -195,6 +244,9 @@ try {
         ? $error->getMessage() : 'Внутренняя ошибка сценария; проверьте установку и готовность сервера.';
     fwrite(STDERR, $message . "\n");
 } finally {
+    if (is_resource($large)) {
+        fclose($large);
+    }
     foreach ($created as $id) {
         try {
             $response = apiRequest('DELETE', '/api/admin/fonts/' . $id, null, $headers);

@@ -61,6 +61,24 @@ BEGIN
 END;
 $$;
 
+-- Downloads are live statistics, not an edit to the catalog. Keep explicit touches from related rows.
+CREATE OR REPLACE FUNCTION touch_catalog_font_modified() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.downloads IS DISTINCT FROM OLD.downloads
+        AND (NEW.id, NEW.slug, NEW.name, NEW.family, NEW.author, NEW.license, NEW.license_text,
+             NEW.source_url, NEW.preview_text, NEW.date_added, NEW.supports_cyrillic, NEW.updated_at)
+        IS NOT DISTINCT FROM
+            (OLD.id, OLD.slug, OLD.name, OLD.family, OLD.author, OLD.license, OLD.license_text,
+             OLD.source_url, OLD.preview_text, OLD.date_added, OLD.supports_cyrillic, OLD.updated_at)
+    THEN
+        RETURN NEW;
+    END IF;
+    NEW.updated_at = clock_timestamp();
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION touch_related_font() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -78,7 +96,7 @@ END;
 $$;
 
 CREATE OR REPLACE TRIGGER fonts_modified BEFORE UPDATE ON fonts
-FOR EACH ROW EXECUTE FUNCTION touch_font_modified();
+FOR EACH ROW EXECUTE FUNCTION touch_catalog_font_modified();
 CREATE OR REPLACE TRIGGER files_modified BEFORE UPDATE ON font_files
 FOR EACH ROW EXECUTE FUNCTION touch_font_modified();
 CREATE OR REPLACE TRIGGER files_touch_font AFTER INSERT OR UPDATE OR DELETE ON font_files

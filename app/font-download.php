@@ -1,8 +1,10 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/font-archive-cache.php';
+
 /** Собираем архив на диске, поскольку шрифт может содержать несколько начертаний и много крупных файлов. */
-function createFontArchive(array $font, string $license, callable $readFile): string
+function createFontArchive(array $font, string $license, callable $copyFile): string
 {
     if (!class_exists(ZipArchive::class)) {
         throw new HttpException(503, 'Скачивание архива временно недоступно. Выберите отдельный файл шрифта.');
@@ -22,19 +24,20 @@ function createFontArchive(array $font, string $license, callable $readFile): st
         $open = true;
         $fileUrls = [];
         foreach ($font['files'] as $file) {
-            $content = $readFile($file['id']);
-            if (strlen($content) !== $file['size_bytes'] || !hash_equals($file['sha256'], hash('sha256', $content))) {
-                throw new RuntimeException('Stored font integrity check failed.');
-            }
             $temporary = tempnam(sys_get_temp_dir(), 'font-gallery-file-');
             if ($temporary === false) {
                 throw new RuntimeException('Cannot prepare an archive entry.');
             }
             $temporaryFiles[] = $temporary;
-            if (file_put_contents($temporary, $content) !== strlen($content)) {
+            $destination = fopen($temporary, 'wb');
+            if ($destination === false) {
                 throw new RuntimeException('Cannot write an archive entry.');
             }
-            unset($content);
+            try {
+                $copyFile($file, $destination);
+            } finally {
+                fclose($destination);
+            }
             $face = preg_replace('/[^a-zA-Z0-9-]/', '_', $file['weight'] . '-' . $file['style']);
             $name = preg_replace('/[^a-zA-Z0-9._-]/', '_', $file['file_name']);
             $entry = 'fonts/' . $face . '/' . $file['id'] . '-' . $name;
@@ -73,7 +76,7 @@ function createFontArchive(array $font, string $license, callable $readFile): st
 function serveFontArchive(int $id): void
 {
     $connection = database();
-    $path = null;
+    $archive = null;
     try {
         // Чтение в одной транзакции не позволяет смешать файлы из разных версий записи о шрифте.
         $connection->beginTransaction();
@@ -86,9 +89,11 @@ function serveFontArchive(int $id): void
         if ($license === null) {
             throw new HttpException(404, 'Лицензия шрифта не найдена.');
         }
-        $path = createFontArchive($font, $license['license_text'], 'readFontFile');
+        $archive = openFontArchive($font, $license['license_text'],
+            static fn () => createFontArchive($font, $license['license_text'],
+                static fn ($file, $destination) => copyVerifiedFontFile($file, $destination, $connection)));
         $connection->commit();
-        $size = filesize($path);
+        $size = fstat($archive)['size'] ?? false;
         if ($size === false) {
             throw new RuntimeException('Cannot read the font archive size.');
         }
@@ -101,14 +106,14 @@ function serveFontArchive(int $id): void
         prepareResponse('application/zip', null, false, '');
         header('Content-Length: ' . $size);
         if (!$head) {
-            readfile($path);
+            fpassthru($archive);
         }
     } finally {
         if ($connection->inTransaction()) {
             $connection->rollBack();
         }
-        if ($path !== null) {
-            unlink($path);
+        if ($archive !== null) {
+            fclose($archive);
         }
     }
 }

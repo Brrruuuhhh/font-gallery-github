@@ -61,30 +61,52 @@ function fontClientData(array $font): array
 
 function serveFontFile(int $id, bool $download): void
 {
-    $file = findFontFile($id);
-    if ($file === null) {
-        throw new HttpException(404, 'Файл шрифта не найден.');
+    $connection = database();
+    $body = null;
+    $head = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD';
+    try {
+        $connection->beginTransaction();
+        $connection->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+        $file = findFontFile($id, $connection);
+        if ($file === null) {
+            throw new HttpException(404, 'Файл шрифта не найден.');
+        }
+        $modified = (int) $file['modified'];
+        $etag = '"' . $file['sha256'] . '"';
+        if (!$head && ($download || !responseNotModified($modified, $etag))) {
+            $body = tmpfile();
+            if ($body === false) {
+                throw new RuntimeException('Cannot prepare a font response.');
+            }
+            copyVerifiedFontFile($file, $body, $connection);
+            if (!rewind($body)) {
+                throw new RuntimeException('Cannot read the prepared font response.');
+            }
+        }
+        $connection->commit();
+        if ($download && !$head) {
+            recordFontDownload((int) $file['font_id']);
+        }
+
+        $name = preg_replace('/[^a-zA-Z0-9._-]/', '_', $file['file_name']);
+        header('Content-Disposition: ' . ($download ? 'attachment' : 'inline') . '; filename="' . $name . '"');
+        // Выдаваемый CSS может загружать эти общедоступные файлы шрифтов с другого сайта.
+        if (!$download) {
+            header('Access-Control-Allow-Origin: *');
+        }
+        if (!prepareResponse($file['mime_type'], $modified, !$download, $etag)) {
+            return;
+        }
+        header('Content-Length: ' . $file['size_bytes']);
+        if (!$head && is_resource($body)) {
+            fpassthru($body);
+        }
+    } finally {
+        if ($connection->inTransaction()) {
+            $connection->rollBack();
+        }
+        if (is_resource($body)) {
+            fclose($body);
+        }
     }
-    $name = preg_replace('/[^a-zA-Z0-9._-]/', '_', $file['file_name']);
-    header('Content-Disposition: ' . ($download ? 'attachment' : 'inline') . '; filename="' . $name . '"');
-    // Выдаваемый CSS может загружать эти общедоступные файлы шрифтов с другого сайта.
-    if (!$download) {
-        header('Access-Control-Allow-Origin: *');
-    }
-    if (!prepareResponse($file['mime_type'], (int) $file['modified'], !$download, '"' . $file['sha256'] . '"')) {
-        return;
-    }
-    header('Content-Length: ' . $file['size_bytes']);
-    // HEAD возвращает тот же размер, что и GET, без чтения содержимого файла и увеличения счётчика скачиваний.
-    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD') {
-        return;
-    }
-    $content = readFontFile($id);
-    if (!hash_equals($file['sha256'], hash('sha256', $content))) {
-        throw new RuntimeException('Stored font integrity check failed.');
-    }
-    if ($download) {
-        recordFontDownload((int) $file['font_id']);
-    }
-    echo $content;
 }

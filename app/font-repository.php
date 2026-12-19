@@ -146,28 +146,53 @@ function catalogModifiedTimestamp(): int
         . $sources . ') changes')->fetchColumn();
 }
 
-function findFontFile(int $id): ?array
+function findFontFile(int $id, ?PDO $connection = null): ?array
 {
-    $statement = database()->prepare('SELECT ff.id, ff.file_name, ff.mime_type, ff.size_bytes, ff.sha256, '
+    $statement = ($connection ?? database())->prepare('SELECT ff.id, ff.file_name, ff.mime_type, ff.size_bytes, ff.sha256, '
         . 'floor(EXTRACT(EPOCH FROM ff.updated_at))::bigint AS modified, face.font_id '
         . 'FROM font_files ff JOIN font_faces face ON face.id = ff.face_id WHERE ff.id = :id');
     $statement->execute(['id' => $id]);
     return $statement->fetch() ?: null;
 }
 
-function readFontFile(int $id): string
+/**
+ * Метаданные и все части файла должны читаться в одном REPEATABLE READ snapshot.
+ * Сохраняем на диск до отправки заголовков: неверный размер или хеш не отправит частичный ответ.
+ *
+ * @param resource $destination
+ */
+function copyVerifiedFontFile(array $file, $destination, PDO $connection): void
 {
-    $statement = database()->prepare("SELECT encode(content, 'base64') FROM font_files WHERE id = :id");
-    $statement->execute(['id' => $id]);
-    $encoded = $statement->fetchColumn();
-    if ($encoded === false) {
-        throw new RuntimeException('Font file was removed during retrieval.');
+    if (!$connection->inTransaction()) {
+        throw new LogicException('A font read snapshot is required.');
     }
-    $content = base64_decode($encoded, true);
-    if ($content === false) {
-        throw new RuntimeException('Invalid binary file response.');
+    $size = (int) $file['size_bytes'];
+    if ($size < 1 || $size > 20971520) {
+        throw new RuntimeException('Invalid stored font size.');
     }
-    return $content;
+    $statement = $connection->prepare('SELECT substring(content FROM ?::int FOR ?::int) FROM font_files WHERE id = ?');
+    $hash = hash_init('sha256');
+    for ($position = 0; $position < $size; $position += $length) {
+        $length = min(1048576, $size - $position);
+        $statement->execute([$position + 1, $length, $file['id']]);
+        // PDO_PGSQL отдаёт bytea как поток; даже если драйвер буферизует строку, она ограничена одним куском.
+        $binary = $statement->fetchColumn();
+        $chunk = is_resource($binary) ? stream_get_contents($binary, $length + 1) : $binary;
+        if (is_resource($binary)) {
+            fclose($binary);
+        }
+        $statement->closeCursor();
+        if (!is_string($chunk) || strlen($chunk) !== $length) {
+            throw new RuntimeException('Stored font integrity check failed (size).');
+        }
+        hash_update($hash, $chunk);
+        if (fwrite($destination, $chunk) !== $length) {
+            throw new RuntimeException('Cannot write the stored font to temporary storage.');
+        }
+    }
+    if (!hash_equals($file['sha256'], hash_final($hash))) {
+        throw new RuntimeException('Stored font integrity check failed (SHA-256).');
+    }
 }
 
 function recordFontDownload(int $fontId): void

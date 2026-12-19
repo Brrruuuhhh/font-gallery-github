@@ -30,7 +30,7 @@ function database(): PDO
 /** Общие настройки PDO; публичное и административное подключения сохраняют отдельные данные для входа. */
 function connectDatabase(array $config): PDO
 {
-    $connection = new PDO($config['dsn'], $config['user'], $config['password'] ?? '', [
+    $connection = PDO::connect($config['dsn'], $config['user'], $config['password'] ?? '', [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,

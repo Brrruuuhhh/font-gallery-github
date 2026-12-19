@@ -31,6 +31,7 @@ function adminDispatch(): void
         throw new ApiException(405, 'METHOD_NOT_ALLOWED', 'Метод не поддерживается.');
     }
     if ($resource === 'auth') {
+        adminReserveLoginAttempt();
         [$payload] = adminRequestData();
         adminJsonResponse(['data' => adminLogin($payload)]);
         return;

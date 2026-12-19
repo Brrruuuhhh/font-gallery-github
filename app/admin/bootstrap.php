@@ -14,6 +14,7 @@ require_once BASE_DIR . '/app/font-repository.php';
 require_once __DIR__ . '/http.php';
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/login-throttle.php';
 require_once __DIR__ . '/font-validation.php';
 require_once __DIR__ . '/font-repository.php';
 require_once __DIR__ . '/font-service.php';

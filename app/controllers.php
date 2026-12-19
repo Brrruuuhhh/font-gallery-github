@@ -150,5 +150,6 @@ function dispatchRequest(): void
     if (!isset($routes[$path])) {
         throw new HttpException(404, 'Страница не найдена.');
     }
-    sendResponse($routes[$path]());
+    // Счётчик и сортировка по скачиваниям меняют HTML, но не дату правки контента.
+    sendResponse($routes[$path](), allowModifiedSince: $path !== '/catalog');
 }

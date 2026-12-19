@@ -51,8 +51,27 @@ function getLastModifiedTimestamp(): int
     return min(time(), $latest ?: time());
 }
 
+function responseNotModified(int $modified, string $etag, bool $allowModifiedSince = true): bool
+{
+    if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
+        return false;
+    }
+    $ifNoneMatch = $_SERVER['HTTP_IF_NONE_MATCH'] ?? null;
+    if ($ifNoneMatch !== null) {
+        foreach (explode(',', $ifNoneMatch) as $candidate) {
+            if (trim($candidate) === '*' || preg_replace('/^W\//', '', trim($candidate)) === $etag) {
+                return true;
+            }
+        }
+    } elseif ($allowModifiedSince && isset($_SERVER['HTTP_IF_MODIFIED_SINCE'])) {
+        $since = strtotime($_SERVER['HTTP_IF_MODIFIED_SINCE']);
+        return $since !== false && $since >= $modified;
+    }
+    return false;
+}
+
 /** Возвращает false при ответе 304 «Не изменено», чтобы не читать содержимое файла повторно. */
-function prepareResponse(string $type, ?int $modified, bool $cache, string $etag): bool
+function prepareResponse(string $type, ?int $modified, bool $cache, string $etag, bool $allowModifiedSince = true): bool
 {
     header('Content-Type: ' . $type);
     header('X-Content-Type-Options: nosniff');
@@ -63,19 +82,7 @@ function prepareResponse(string $type, ?int $modified, bool $cache, string $etag
         header('Cache-Control: public, max-age=0, must-revalidate');
         header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $modified) . ' GMT');
         header('ETag: ' . $etag);
-        $ifNoneMatch = $_SERVER['HTTP_IF_NONE_MATCH'] ?? null;
-        $notModified = false;
-        if ($ifNoneMatch !== null) {
-            foreach (explode(',', $ifNoneMatch) as $candidate) {
-                if (trim($candidate) === '*' || preg_replace('/^W\//', '', trim($candidate)) === $etag) {
-                    $notModified = true;
-                }
-            }
-        } elseif (isset($_SERVER['HTTP_IF_MODIFIED_SINCE'])) {
-            $since = strtotime($_SERVER['HTTP_IF_MODIFIED_SINCE']);
-            $notModified = $since !== false && $since >= $modified;
-        }
-        if ($notModified && in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true)) {
+        if (responseNotModified($modified, $etag, $allowModifiedSince)) {
             http_response_code(304);
             return false;
         }
@@ -86,9 +93,9 @@ function prepareResponse(string $type, ?int $modified, bool $cache, string $etag
 }
 
 /** Заголовок If-None-Match имеет приоритет. Ответы с ошибками и скачиванием не заменяются на 304. */
-function sendResponse(string $body, string $type = 'text/html; charset=UTF-8', ?int $modified = null, bool $cache = true, ?string $etag = null): void
+function sendResponse(string $body, string $type = 'text/html; charset=UTF-8', ?int $modified = null, bool $cache = true, ?string $etag = null, bool $allowModifiedSince = true): void
 {
-    if (!prepareResponse($type, $modified, $cache, $etag ?? '"' . hash('sha256', $body) . '"')) {
+    if (!prepareResponse($type, $modified, $cache, $etag ?? '"' . hash('sha256', $body) . '"', $allowModifiedSince)) {
         return;
     }
     header('Content-Length: ' . strlen($body));

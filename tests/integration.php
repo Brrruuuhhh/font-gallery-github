@@ -147,11 +147,19 @@ try {
     httpRequest('/font-files/' . $downloadId . '/download', [], 'HEAD');
     check(findFonts([], null, 0, [1])[0]['downloads'] === $before, 'Preview and HEAD do not count as downloads');
     if (!$readOnly) {
+        $beforeEdit = database()->query('SELECT updated_at FROM fonts WHERE id = 1')->fetchColumn();
+        $beforeSitemap = httpRequest('/sitemap.xml');
         $download = httpRequest('/font-files/' . $downloadId . '/download', ['If-None-Match: *']);
         check($download['status'] === 200 && str_starts_with($download['headers']['content-disposition'], 'attachment')
             && findFonts([], null, 0, [1])[0]['downloads'] === $before + 1, 'Explicit download returns content and increments counter once');
         check(httpRequest('/catalog', ['If-None-Match: ' . $etag])['status'] === 200,
             'Changing a database download counter invalidates the catalog ETag');
+        check(database()->query('SELECT updated_at FROM fonts WHERE id = 1')->fetchColumn() === $beforeEdit,
+            'A download does not touch the font content timestamp');
+        check(httpRequest('/sitemap.xml', ['If-None-Match: ' . $beforeSitemap['headers']['etag']])['status'] === 304,
+            'A download does not invalidate the sitemap');
+        check(httpRequest('/catalog', ['If-Modified-Since: ' . $first['headers']['last-modified']])['status'] === 200,
+            'Catalog does not return stale counts to an If-Modified-Since-only client');
     }
     $license = httpRequest('/font-licenses/1');
     check($license['status'] === 200 && str_contains($license['body'], 'SIL OPEN FONT LICENSE'), 'License is downloadable');
